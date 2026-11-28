@@ -478,8 +478,9 @@ pub fn installed_manifest(root: &Path, id: &str) -> Result<Manifest> {
     installed_manifest_with_policy(root, id, true)
 }
 
-/// Authenticate the installed archive for non-admission UI state only. Play
-/// still performs complete source verification through its own launch path.
+/// Authenticate the installed archive for non-admission UI state only. Native
+/// play authenticates once through `installed_authenticated` and reuses the
+/// signed build receipt's source attestation instead of scanning source again.
 pub fn installed_signed_identity(root: &Path, id: &str) -> Result<Manifest> {
     installed_manifest_with_policy(root, id, false)
 }
@@ -510,9 +511,26 @@ fn installed_manifest_with_policy(root: &Path, id: &str, scan_source: bool) -> R
     Ok(manifest)
 }
 
+/// Authenticate one installed package on a private snapshot and retain its
+/// proven identities for launch preparation in this process only. Source AST
+/// admission is intentionally not repeated here; the signed native receipt
+/// carries the audited source attestation.
+pub(crate) fn installed_authenticated(root: &Path, id: &str) -> Result<InstalledVerified> {
+    installed_snapshot_with_policy(root, id, false)
+}
+
 /// Strictly verify one installed package on a private snapshot and retain its
-/// proven identities for downstream launch preparation in this process only.
+/// proven identities for downstream inspection and build preparation in this
+/// process only.
 pub(crate) fn installed_verified(root: &Path, id: &str) -> Result<InstalledVerified> {
+    installed_snapshot_with_policy(root, id, true)
+}
+
+fn installed_snapshot_with_policy(
+    root: &Path,
+    id: &str,
+    scan_source: bool,
+) -> Result<InstalledVerified> {
     if !crate::archive::valid_path(id)
         || id.len() > 200
         || !id
@@ -528,7 +546,11 @@ pub(crate) fn installed_verified(root: &Path, id: &str) -> Result<InstalledVerif
     }
     let (bytes, digest) = crate::files::archive_snapshot(&path)?;
     let mut package = Package::open_snapshot(bytes, digest)?;
-    let checked = verify_embedded_checked(&mut package)?;
+    let checked = if scan_source {
+        verify_embedded_checked(&mut package)?
+    } else {
+        crate::verify::verify_embedded_authenticated_checked(&mut package)?
+    };
     if checked.manifest.id != id {
         bail!("installed package ID mismatch");
     }

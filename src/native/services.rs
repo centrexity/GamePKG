@@ -4,10 +4,13 @@ use crate::port_host::owner::VerifiedAssets;
 use crate::port_host::{
     admission::CheckedSources,
     graphics::{textured_v1_recipe, textured_v2_recipe, PipelineRecipe, VerifiedPipelines},
-    preparation::{self, Artifact, Bootstrap, ExecutableReceipt, LocalLayout, Plan, Target},
+    preparation::{
+        self, Artifact, Bootstrap, ExecutableReceipt, LocalLayout, Plan, Target,
+        VerifiedExecutableBytes,
+    },
     process::{NativeLaunch, Process},
 };
-use crate::registry::VerifiedIdentity;
+use crate::registry::{InstalledVerified, VerifiedIdentity};
 use anyhow::{ensure, Context, Result};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier};
 use std::{
@@ -97,11 +100,12 @@ type SourceSnapshot = (
     Option<tempfile::NamedTempFile>,
 );
 type PreparedSources = (
-    CheckedSources,
+    Manifest,
+    VerifiedIdentity,
     crate::archive::Package,
     Option<tempfile::NamedTempFile>,
     ExecutableReceipt,
-    Vec<u8>,
+    VerifiedExecutableBytes,
 );
 
 fn source_snapshot_with_policy(root: &Path, id: &str, scan_source: bool) -> Result<SourceSnapshot> {
@@ -190,7 +194,7 @@ fn verified_executable(
     manifest: &Manifest,
     identity: &VerifiedIdentity,
     settings: Option<&crate::settings::Settings>,
-) -> Result<(ExecutableReceipt, Vec<u8>)> {
+) -> Result<(ExecutableReceipt, VerifiedExecutableBytes)> {
     let path = super::cache_path_for_identity(root, identity, manifest);
     let auth = crate::files::read_regular(&path.with_extension("receipt"), 2 * 1024 * 1024, false)
         .context("Build this game before playing")?;
@@ -229,25 +233,25 @@ fn verified_executable(
         "native build receipt is stale; rebuild from verified source"
     );
     let bytes = crate::files::read_regular(&path, super::MAX_COMPATIBILITY_BINARY_BYTES, false)?;
-    ensure!(
-        crate::verify::digest(&bytes) == receipt.binary,
-        "native executable changed"
-    );
+    let digest = crate::verify::digest(&bytes);
+    ensure!(digest == receipt.binary, "native executable changed");
+    let bytes = VerifiedExecutableBytes::from_digest(bytes, digest, &receipt)?;
     Ok((receipt, bytes))
 }
 
-fn prepared(
+fn prepared_authenticated(
     root: &Path,
-    id: &str,
+    verified: InstalledVerified,
     settings: Option<&crate::settings::Settings>,
 ) -> Result<PreparedSources> {
-    let (sources, package, snapshot) = source_snapshot_with_policy(root, id, false)?;
-    let identity = VerifiedIdentity {
-        tree_identity: sources.identity().to_owned(),
-        archive_digest: package.archive_digest()?,
-    };
-    let (receipt, bytes) = verified_executable(root, sources.manifest(), &identity, settings)?;
-    Ok((sources, package, snapshot, receipt, bytes))
+    let InstalledVerified {
+        manifest,
+        identity,
+        package,
+        snapshot,
+    } = verified;
+    let (receipt, bytes) = verified_executable(root, &manifest, &identity, settings)?;
+    Ok((manifest, identity, package, snapshot, receipt, bytes))
 }
 
 pub(super) fn ready_verified(
@@ -258,9 +262,9 @@ pub(super) fn ready_verified(
     verified_executable(root, manifest, identity, None).is_ok()
 }
 
-pub(super) fn play_entry(
+pub(super) fn play_entry_authenticated(
     root: &Path,
-    id: &str,
+    verified: InstalledVerified,
     supplied: &[PathBuf],
     settings: &crate::settings::Settings,
     graphics: crate::launch_options::LaunchArgs,
@@ -268,19 +272,21 @@ pub(super) fn play_entry(
     smoke: bool,
 ) -> Result<()> {
     settings.validate()?;
-    let build_lock = crate::build::BuildChange::read(root, id)?;
+    let id = verified.manifest.id.clone();
+    let build_lock = crate::build::BuildChange::read(root, &id)?;
     #[cfg(target_os = "linux")]
-    let (sources, mut package, _snapshot, receipt, bytes) = prepared(root, id, Some(settings))?;
+    let (manifest, identity, mut package, _snapshot, receipt, bytes) =
+        prepared_authenticated(root, verified, Some(settings))?;
     #[cfg(not(target_os = "linux"))]
-    let (sources, _package, _snapshot, receipt, bytes) = prepared(root, id, Some(settings))?;
-    let manifest = sources.manifest();
-    super::require_compatibility(manifest)?;
+    let (manifest, _identity, _package, _snapshot, receipt, bytes) =
+        prepared_authenticated(root, verified, Some(settings))?;
+    super::require_compatibility(&manifest)?;
     ensure!(
         manifest.limits.hard_memory_bytes <= settings.memory_ceiling_mib * 1048576,
         "increase the memory ceiling in Settings to at least {} MiB for this game",
         manifest.limits.hard_memory_bytes.div_ceil(1048576)
     );
-    let roms = selected_roms(root, manifest, supplied)?;
+    let roms = selected_roms(root, &manifest, supplied)?;
     let options = NativeLaunch {
         graphics,
         saved,
@@ -288,16 +294,16 @@ pub(super) fn play_entry(
         mute_audio: settings.mute_audio || smoke,
         volume: settings.audio_volume,
     };
-    let artifact = Artifact::from_verified_cache(manifest.clone(), receipt, &bytes)?;
+    let artifact = Artifact::from_verified_cache(manifest.clone(), receipt, bytes)?;
     #[cfg(target_os = "linux")]
     let mut process = {
         let assets = if manifest.native_service_entry.is_game_tick() {
-            VerifiedAssets::stage(&mut package, sources.identity())?
+            VerifiedAssets::stage(&mut package, &identity.tree_identity)?
         } else {
             None
         };
         let game_data = if let Some(data) = &manifest.game_data {
-            let path = crate::game_data::load(root, manifest)?.context(
+            let path = crate::game_data::load(root, &manifest)?.context(
                 "select the required game-data folder in the library or use --game-data",
             )?;
             crate::game_data::open_native_directories(data, &path)?
@@ -525,7 +531,8 @@ mod linux_tests {
         let root = &temp.path().join("library");
         let id = "com.gamepkg.launch-attestation";
         let (_manifest, identity, _path, _binary) = stage_fake_build(root, id);
-        let (_sources, _package, _snapshot, receipt, _bytes) = prepared(root, id, None).unwrap();
+        let verified = crate::registry::installed_authenticated(root, id).unwrap();
+        let (_, _, _, _, receipt, _) = prepared_authenticated(root, verified, None).unwrap();
         assert_eq!(crate::source::scan_probe::count(), 0);
         assert_eq!(receipt.source.archive_digest, identity.archive_digest);
         assert_eq!(receipt.source.tree_identity, identity.tree_identity);
@@ -551,8 +558,9 @@ mod linux_tests {
             ..Default::default()
         };
         crate::source::scan_probe::reset();
-        let (_sources, _package, _snapshot, receipt, _bytes) =
-            prepared(root, id, Some(&settings)).unwrap();
+        let verified = crate::registry::installed_authenticated(root, id).unwrap();
+        let (_, _, _, _, receipt, _) =
+            prepared_authenticated(root, verified, Some(&settings)).unwrap();
         assert_eq!(crate::source::scan_probe::count(), 0);
         assert_eq!(receipt.source.archive_digest, identity.archive_digest);
         assert_eq!(receipt.source.tree_identity, identity.tree_identity);
@@ -571,7 +579,17 @@ mod linux_tests {
             ..Default::default()
         };
         crate::source::scan_probe::reset();
-        assert!(play_entry(root, id, &[], &settings, Default::default(), None, true).is_err());
+        let verified = crate::registry::installed_authenticated(root, id).unwrap();
+        assert!(play_entry_authenticated(
+            root,
+            verified,
+            &[],
+            &settings,
+            Default::default(),
+            None,
+            true
+        )
+        .is_err());
         assert_eq!(crate::source::scan_probe::count(), 0);
     }
 
@@ -602,7 +620,8 @@ mod linux_tests {
         install_minimal(&other, id, "pub fn game_main() { let _ = 1; }");
         let changed = fs::read(other.join(format!("{id}.gamepkg"))).unwrap();
         write(&root.join(format!("{id}.gamepkg")), &changed).unwrap();
-        assert!(prepared(root, id, None).is_err());
+        let verified = crate::registry::installed_authenticated(root, id).unwrap();
+        assert!(prepared_authenticated(root, verified, None).is_err());
     }
 
     #[test]
@@ -616,7 +635,8 @@ mod linux_tests {
 
         let receipt = fs::read(source_path.with_extension("receipt")).unwrap();
         write(&target_path.with_extension("receipt"), &receipt).unwrap();
-        let error = match prepared(root, target_id, None) {
+        let verified = crate::registry::installed_authenticated(root, target_id).unwrap();
+        let error = match prepared_authenticated(root, verified, None) {
             Ok(_) => panic!("receipt from another package was accepted"),
             Err(error) => error.to_string(),
         };
@@ -721,7 +741,8 @@ mod linux_tests {
         let mut bytes = fs::read(&package).unwrap();
         bytes.push(0);
         write(&package, &bytes).unwrap();
-        assert!(prepared(root, id, None).is_err());
+        let verified = crate::registry::installed_authenticated(root, id).unwrap();
+        assert!(prepared_authenticated(root, verified, None).is_err());
     }
 
     #[test]
@@ -803,9 +824,9 @@ min_bytes = 1
             ..Default::default()
         };
         let play = || {
-            play_entry(
+            play_entry_authenticated(
                 root,
-                &manifest.id,
+                crate::registry::installed_authenticated(root, &manifest.id).unwrap(),
                 &[],
                 &settings,
                 Default::default(),

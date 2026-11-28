@@ -46,15 +46,15 @@ impl Process {
             .collect::<Vec<_>>();
         let permit = Permit::acquire()?;
         reaper()?;
-        let source = artifact.executable()?;
-        let bytes = crate::files::read_regular(&source, 256 * 1024 * 1024, false)?;
-        ensure!(
-            crate::verify::digest(&bytes) == artifact.receipt().binary,
-            "service executable changed before launch"
-        );
+        // The Artifact already validated and stamped these exact bytes when it
+        // staged the verified cache image. Do not read, hash and copy the image
+        // again; that extra write also triggers a second filesystem/AV scan at
+        // spawn. The child runs directly from the Artifact-owned directory.
+        let executable = artifact.executable()?;
+        let verified_directory = executable
+            .parent()
+            .context("verified executable has no parent directory")?;
         let directory = tempfile::tempdir()?;
-        let executable = directory.path().join("game.exe");
-        fs::write(&executable, bytes)?;
         let sandbox = Sandbox::open(&format!(
             "GamePKG.Compatibility.{}",
             &super::super::owner::identity(manifest)[..32]
@@ -84,6 +84,7 @@ impl Process {
             }
         }
         sandbox.grant_runtime(directory.path())?;
+        sandbox.grant_runtime(verified_directory)?;
         let session = crate::progress::Session::open(library, &manifest.id, &manifest.creator_key)?;
         let worker = WorkerProcess::spawn_compatibility(
             &executable,

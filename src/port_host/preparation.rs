@@ -411,10 +411,70 @@ pub enum ObjectNormalization {
     None,
     RustMingwSymbolExclusionsV1,
 }
+/// The one authenticated read of a cached compatibility image. The digest and
+/// target are retained so staging can prove the bytes belong to this receipt
+/// without hashing the same executable a second time.
+#[cfg(all(
+    feature = "gui",
+    any(windows, all(target_os = "linux", target_arch = "x86_64"))
+))]
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedExecutableBytes {
+    bytes: Vec<u8>,
+    digest: String,
+    target: Target,
+}
+#[cfg(all(
+    feature = "gui",
+    any(windows, all(target_os = "linux", target_arch = "x86_64"))
+))]
+impl VerifiedExecutableBytes {
+    pub(crate) fn from_digest(
+        bytes: Vec<u8>,
+        digest: String,
+        receipt: &ExecutableReceipt,
+    ) -> Result<Self> {
+        ensure!(
+            digest == receipt.binary,
+            "service executable changed after linking"
+        );
+        Ok(Self {
+            bytes,
+            digest,
+            target: receipt.plan.target,
+        })
+    }
+    pub(crate) fn validate_target(&self, receipt: &ExecutableReceipt) -> Result<()> {
+        receipt.plan.target.validate(&self.bytes)
+    }
+    pub(crate) fn matches(&self, receipt: &ExecutableReceipt) -> bool {
+        self.digest == receipt.binary && self.target == receipt.plan.target
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ExecutableStamp {
+    len: u64,
+    modified: std::time::SystemTime,
+}
+fn executable_stamp(path: &Path) -> Result<ExecutableStamp> {
+    let metadata = fs::symlink_metadata(path)?;
+    ensure!(
+        metadata.is_file(),
+        "verified executable is no longer a regular file"
+    );
+    Ok(ExecutableStamp {
+        len: metadata.len(),
+        modified: metadata.modified()?,
+    })
+}
 pub struct Artifact {
     manifest: crate::manifest::Manifest,
     directory: tempfile::TempDir,
     receipt: ExecutableReceipt,
+    /// The staged path and its stamp after the exact bytes were validated from
+    /// a trusted in-memory snapshot. Launch reuses that path without reading
+    /// and hashing the executable again on its way to the child process.
+    verified: Option<(PathBuf, ExecutableStamp)>,
 }
 impl Artifact {
     #[cfg(all(
@@ -424,16 +484,24 @@ impl Artifact {
     pub(crate) fn from_verified_cache(
         manifest: crate::manifest::Manifest,
         receipt: ExecutableReceipt,
-        bytes: &[u8],
+        bytes: VerifiedExecutableBytes,
     ) -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        fs::write(directory.path().join(filename(receipt.plan.target)), bytes)?;
-        let artifact = Self {
+        let mut artifact = Self {
             manifest,
             directory,
             receipt,
+            verified: None,
         };
-        artifact.executable()?;
+        artifact.validate_receipt()?;
+        ensure!(
+            bytes.matches(&artifact.receipt),
+            "verified executable does not match its receipt"
+        );
+        bytes.validate_target(&artifact.receipt)?;
+        let path = artifact.path();
+        fs::write(&path, &bytes.bytes)?;
+        artifact.verified = Some((path.clone(), executable_stamp(&path)?));
         Ok(artifact)
     }
     pub fn manifest(&self) -> &crate::manifest::Manifest {
@@ -443,6 +511,25 @@ impl Artifact {
         &self.receipt
     }
     pub fn executable(&self) -> Result<PathBuf> {
+        self.validate_receipt()?;
+        let path = self.path();
+        if let Some((verified_path, stamp)) = &self.verified {
+            if verified_path == &path && executable_stamp(&path)? == *stamp {
+                return Ok(path);
+            }
+        }
+        // An untrusted artifact, or a staged file whose metadata changed after
+        // validation, still pays for a complete read, hash and format check.
+        let bytes = crate::files::read_regular(&path, 256 * 1024 * 1024, false)?;
+        self.validate_binary(&bytes)?;
+        Ok(path)
+    }
+    fn path(&self) -> PathBuf {
+        self.directory
+            .path()
+            .join(filename(self.receipt.plan.target))
+    }
+    fn validate_receipt(&self) -> Result<()> {
         ensure!(
             self.receipt.format == RECEIPT_FORMAT
                 && self.receipt.source.is_well_formed()
@@ -517,21 +604,14 @@ impl Artifact {
                 "COFF normalization on a non-Windows target"
             ),
         }
-        let path = self
-            .directory
-            .path()
-            .join(if self.receipt.plan.target.windows() {
-                "game.exe"
-            } else {
-                "game"
-            });
-        let bytes = crate::files::read_regular(&path, 256 * 1024 * 1024, false)?;
+        Ok(())
+    }
+    fn validate_binary(&self, bytes: &[u8]) -> Result<()> {
         ensure!(
-            crate::verify::digest(&bytes) == self.receipt.binary,
+            crate::verify::digest(bytes) == self.receipt.binary,
             "service executable changed after linking"
         );
-        self.receipt.plan.target.validate(&bytes)?;
-        Ok(path)
+        self.receipt.plan.target.validate(bytes)
     }
     /// Host cache publication. A receipt is provenance, not a creator-controlled
     /// admission assertion. Profile policy must still be checked when loading.
@@ -1504,6 +1584,7 @@ fn finish(
         manifest: sources.manifest().clone(),
         directory,
         receipt,
+        verified: None,
     };
     artifact.executable()?;
     Ok(artifact)
@@ -1611,6 +1692,14 @@ mod receipt_tests {
         bytes
     }
 
+    fn verified_bytes(
+        bytes: Vec<u8>,
+        receipt: &ExecutableReceipt,
+    ) -> Result<VerifiedExecutableBytes> {
+        let digest = crate::verify::digest(&bytes);
+        VerifiedExecutableBytes::from_digest(bytes, digest, receipt)
+    }
+
     fn receipt(plan: &Plan) -> ExecutableReceipt {
         let hash = crate::verify::digest(b"object");
         let objects = vec![ObjectHash {
@@ -1669,6 +1758,7 @@ mod receipt_tests {
             .unwrap(),
             directory,
             receipt,
+            verified: None,
         }
     }
 
@@ -1753,5 +1843,46 @@ mod receipt_tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn verified_cache_reuses_the_one_validated_executable() {
+        let plan = Plan::new(
+            Target::Linux64,
+            "game_main",
+            Vec::new(),
+            LocalLayout::None,
+            true,
+        )
+        .unwrap();
+        let receipt = receipt(&plan);
+        let manifest = crate::manifest::Manifest::parse(include_bytes!(
+            "../../examples/minimal/manifest.toml"
+        ))
+        .unwrap();
+        assert!(verified_bytes(b"bad".to_vec(), &receipt).is_err());
+        let verified = verified_bytes(executable_bytes(), &receipt).unwrap();
+        let mut artifact =
+            Artifact::from_verified_cache(manifest.clone(), receipt.clone(), verified.clone())
+                .unwrap();
+        let executable = artifact.executable().unwrap();
+        // The private temp directory is owned by Artifact. Once its exact bytes
+        // were validated, play reuses the path without another full read/hash.
+        assert_eq!(artifact.executable().unwrap(), executable);
+
+        let mut wrong = receipt.clone();
+        wrong.binary = "00".repeat(32);
+        assert!(Artifact::from_verified_cache(manifest, wrong, verified).is_err());
+
+        let mut stale = receipt.clone();
+        stale.format = 2;
+        artifact.receipt = stale;
+        assert!(artifact.executable().is_err());
+        artifact.receipt = receipt;
+
+        // A post-validation replacement still fails closed: the cheap stamp
+        // check forces a complete revalidation of the file actually launched.
+        fs::write(&executable, b"changed after validation").unwrap();
+        assert!(artifact.executable().is_err());
     }
 }

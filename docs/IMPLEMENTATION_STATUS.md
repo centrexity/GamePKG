@@ -13,7 +13,7 @@ The optional browser cache is implemented by GamePKG using the standard IndexedD
 | Area | Behavior | Relevant verification |
 | --- | --- | --- |
 | Package identity | Embedded creator keys, signed contents and same-creator updates | `tests/security.rs`, `tests/registry.rs` |
-| Fast CLI listing | `gamepkg list` authenticates signed manifests only; strict desktop, install, build and launch verification still scans admitted source | `tests/registry.rs`, `src/registry.rs` |
+| Fast CLI listing and play | `gamepkg list` authenticates signed manifests only; desktop, install and build verification scan admitted source, while launch authenticates the package once and reuses the signed receipt's source attestation | `tests/registry.rs`, `tests/platform_build_boundary.rs`, `src/registry.rs`, `src/native/` |
 | Bounded host codecs | GamePKG-owned image, zstd, deflate, gzip and zip compatibility crates with explicit memory caps; no guest dependency or import path | `compat/*`, `tests/dependency_attacks.rs` |
 | Host SIMD | Static and runtime AVX/AVX2/AVX-512/NEON detection through vendored `fearless_simd`; generated native helpers compile fixed-width SIMD directly into checked game objects without exposing CPU identity, intrinsics or runtime dispatch to game source | `src/host_simd.rs`, `engines/native-services/client.rs`, `include/gamepkg_port.h`, `tests/port_services.rs`, `tests/service_preparation.rs` |
 | Game metadata | Signed titles, descriptions, authors, project links and genres; unverified catalog previews | `tests/metadata.rs`, `tests/metadata_gui.py` |

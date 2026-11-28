@@ -134,11 +134,12 @@ pub fn play_services(
     settings: &crate::settings::Settings,
     graphics: crate::launch_options::LaunchArgs,
 ) -> Result<()> {
-    // Authentication of the manifest is enough for this policy gate; the
-    // child's strict verification happens once inside play_entry.
-    let manifest = crate::registry::installed_signed_identity(root, id)?;
-    require_compatibility(&manifest)?;
-    let saved = crate::launch_options::load(root, &manifest)?;
+    // Authenticate the installed package once on a private snapshot and carry
+    // that identity into play; launch preparation must not reopen and re-hash
+    // the same archive a second time.
+    let verified = crate::registry::installed_authenticated(root, id)?;
+    require_compatibility(&verified.manifest)?;
+    let saved = crate::launch_options::load(root, &verified.manifest)?;
     #[cfg(all(
         feature = "gui",
         any(
@@ -146,7 +147,9 @@ pub fn play_services(
             all(target_os = "linux", target_arch = "x86_64")
         )
     ))]
-    return services::play_entry(root, id, roms, settings, graphics, saved, false);
+    return services::play_entry_authenticated(
+        root, verified, roms, settings, graphics, saved, false,
+    );
     #[cfg(not(all(
         feature = "gui",
         any(
