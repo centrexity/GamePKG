@@ -524,10 +524,114 @@ impl Graphics {
         }
     }
 
+    fn j3d_raster_call(&mut self, op: u32, bytes: &[u8], capacity: usize) -> Result<Vec<u8>> {
+        let mut r = Reader(bytes);
+        let hash: [u8; 32] = r.take(32)?.try_into().map_err(|_| Error::Invalid)?;
+        // Validate the entire request before resolving the identity. A request
+        // with trailing bytes must fail Invalid, not Denied for an unknown key.
+        let mut frame = None;
+        if op == 176 {
+            r.end()?;
+            if capacity < 32 {
+                return Err(Error::Invalid);
+            }
+        } else {
+            let width = r.u32()?;
+            let height = r.u32()?;
+            let triangle_count = r.u32()? as usize;
+            let texture_count = r.u32()? as usize;
+            let clear = u32::from_le_bytes(r.take(4)?.try_into().unwrap());
+            let needed = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|pixels| pixels.checked_mul(4))
+                .ok_or(Error::Invalid)?;
+            if needed > 4 * 1024 * 1024
+                || capacity < needed
+                || width == 0
+                || height == 0
+                || width > j3d::RASTER_MAX_DIMENSION
+                || height > j3d::RASTER_MAX_DIMENSION
+                || triangle_count > 512
+                || texture_count > 8
+            {
+                return Err(Error::Invalid);
+            }
+            let mut triangles = Vec::with_capacity(triangle_count);
+            for _ in 0..triangle_count {
+                let mut triangle = [j3d::Vertex {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    uv: [0.0; 2],
+                    lod: 0.0,
+                    ndl: 0.0,
+                    fog: 0.0,
+                    color: [0; 4],
+                    nbt: [0.0; 4],
+                }; 3];
+                for vertex in &mut triangle {
+                    let mut fields = [0u32; 10];
+                    for field in &mut fields {
+                        *field = r.u32()?;
+                    }
+                    if fields
+                        .iter()
+                        .take(8)
+                        .any(|bits| !f32::from_bits(*bits).is_finite())
+                    {
+                        return Err(Error::Invalid);
+                    }
+                    *vertex = j3d::Vertex {
+                        x: f32::from_bits(fields[0]),
+                        y: f32::from_bits(fields[1]),
+                        z: f32::from_bits(fields[2]),
+                        uv: [f32::from_bits(fields[3]), f32::from_bits(fields[4])],
+                        lod: f32::from_bits(fields[5]),
+                        ndl: f32::from_bits(fields[6]),
+                        fog: f32::from_bits(fields[7]),
+                        color: fields[8].to_le_bytes(),
+                        nbt: j3d::packed_nbt(fields[9]),
+                    };
+                }
+                triangles.push(triangle);
+            }
+            let mut textures = Vec::with_capacity(texture_count);
+            for _ in 0..texture_count {
+                let mut texture = j3d::Texture::default();
+                for texel in &mut texture.base {
+                    *texel = r.take(4)?.try_into().unwrap();
+                }
+                for texel in &mut texture.mip1 {
+                    *texel = r.take(4)?.try_into().unwrap();
+                }
+                texture.mip2 = r.take(4)?.try_into().unwrap();
+                textures.push(texture);
+            }
+            r.end()?;
+            frame = Some((width, height, clear, triangles, textures));
+        }
+        let canonical = self.j3d_states.get(&hash).cloned().ok_or(Error::Denied)?;
+        let state = j3d::State::parse(&mut Reader(&canonical))?;
+        match frame {
+            Some((width, height, clear, triangles, textures)) => j3d::rasterize(
+                &state,
+                width,
+                height,
+                clear.to_le_bytes(),
+                &triangles,
+                &textures,
+            ),
+            None => Ok(j3d::profile(&state).to_vec()),
+        }
+    }
+
     pub fn call(&mut self, operation: u32, request: &[u8], capacity: usize) -> Result<Vec<u8>> {
         self.reap();
         if (156..=157).contains(&operation) {
             return self.j3d_call(operation, request, capacity);
+        }
+        if (175..=176).contains(&operation) {
+            return self.j3d_raster_call(operation, request, capacity);
         }
         if (127..=128).contains(&operation) {
             return self.variant_call(operation, request, capacity);

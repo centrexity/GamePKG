@@ -60,10 +60,11 @@ int port_client_probe(uint64_t rom) {
         CHECK(gamepkg_window_set_vsync(2)==GAMEPKG_PORT_INVALID);
     }
     {
-        uint64_t period=0,deadline=0;
-        uint32_t fields=0,callbacks=0,i;
+        uint64_t period=0,deadline=0,field=0,now=0,emitted=0;
+        uint32_t fields=0,callbacks=0,i,id=0,standard=0,video_type=0,parity=0,pending=0;
         uint8_t glyph[12+5*7*4];
         uint8_t planes[4*4+4+4],thp_request[8+4*4+4+4],rgba[4*4*4];
+        uint8_t events[48],identity[32],raster[52+40],texels[84],texture_copy[84];
         CHECK(gamepkg_vi_cadence(0,&period,&fields)==16);
         CHECK(period==16683350u && fields==2u);
         CHECK(gamepkg_thp_frame(0,100,2,&deadline,&callbacks)==24);
@@ -75,8 +76,36 @@ int port_client_probe(uint64_t rom) {
         for (i=16u;i<24u;++i) planes[i]=128u;
         CHECK(gamepkg_thp_display(4,4,planes,thp_request,(uint32_t)sizeof thp_request,rgba,(uint32_t)sizeof rgba)==(int32_t)sizeof rgba);
         for (i=0;i<(uint32_t)sizeof rgba;++i) CHECK(rgba[i]==(i%4u==3u ? 255u : 0u));
-        /* No gamepad is claimed in this fixture, so an exact frame is denied. */
+        /* No gamepad is claimed in this fixture, so exact frames are denied. */
         CHECK(gamepkg_rumble_frame(0,1,2,1)==GAMEPKG_PORT_DENIED);
+        CHECK(gamepkg_rumble_stop(0,1)==GAMEPKG_PORT_DENIED);
+        /* Fixed-width presentation event records come from the host clock. */
+        CHECK(gamepkg_present_configure(0,3,560,3)==0);
+        CHECK(gamepkg_present_query(&standard,&video_type,&field,&parity,&now,&pending)==32);
+        CHECK(standard==0u && video_type==0u && field==0u && parity==0u && pending==0u);
+        CHECK(gamepkg_present_advance(100,&now,&emitted)==16);
+        CHECK(now==100u && emitted==1u);
+        CHECK(gamepkg_present_events(events,(uint32_t)sizeof events)==24);
+        CHECK(gamepkg_port_get_u32(events)==2u);
+        CHECK(gamepkg_port_get_u32(events+4)==3u);
+        CHECK(gamepkg_port_get_u32(events+8)==560u);
+        CHECK(gamepkg_present_clear()==0);
+        CHECK(gamepkg_present_advance(16683350ULL,&now,&emitted)==16);
+        CHECK(now==16683350ULL && emitted==1u);
+        CHECK(gamepkg_present_events(events,(uint32_t)sizeof events)==24);
+        CHECK(gamepkg_port_get_u32(events)==1u);
+        /* JAudio controls are reviewed values, never DSP bytecode or pointers. */
+        CHECK(gamepkg_jaudio_allocate(5,0,0,0,128,128,0,&id)==4 && id==0u);
+        CHECK(gamepkg_jaudio_events(events,24)==24);
+        CHECK(gamepkg_port_get_u32(events)==2u);
+        CHECK(gamepkg_jaudio_stop(0)==0);
+        /* J3D request builders are exercised here; this fixture has no GPU. */
+        for (i=0;i<32u;++i) identity[i]=(uint8_t)i;
+        CHECK(gamepkg_j3d_raster_header(raster,identity,1,1,1,0,0)==52);
+        CHECK(gamepkg_j3d_raster_vertex(raster+52,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0xffffffffu,gamepkg_j3d_nbt(0,0,0,0))==40);
+        for (i=0;i<84u;++i) texels[i]=(uint8_t)i;
+        CHECK(gamepkg_j3d_raster_texture(texture_copy,texels)==84);
+        CHECK(memcmp(texels,texture_copy,84)==0);
     }
     gamepkg_port_put_u32(request,2);request[4]=0;request[5]=128;request[6]=255;request[7]=127;
     CHECK(gamepkg_port_call(GAMEPKG_PORT_AUDIO,request,8,0,0)==0);

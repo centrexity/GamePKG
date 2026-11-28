@@ -20,6 +20,51 @@ fn run() -> Result<(), i32> {
         return Err(-3);
     }
     gamepkg::diagnostic(1, 0x53494d44, &[u64::from(wide), 300, 396])?;
+    // Compile the generated fidelity surface into the same dependency-free
+    // guest. This branch is unreachable for reviewed data, so no extra service
+    // call is made at runtime.
+    if wide == u32::MAX {
+        let identity = [3u8; 32];
+        let _ = gamepkg::j3d_profile(&identity);
+        let vertex = gamepkg::J3DVertex {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            u: 0.0,
+            v: 0.0,
+            lod: 0.0,
+            ndl: 1.0,
+            fog: 0.0,
+            color: 0xffffffff,
+            nbt: 0,
+        };
+        let _ = gamepkg::j3d_raster(&identity, 1, 1, 0, &[[vertex; 3]], &[]);
+        let _ = gamepkg::present_configure(0, 3, 560, 3);
+        let _ = gamepkg::present_query();
+        let _ = gamepkg::present_advance(1);
+        let _ = gamepkg::present_events();
+        let _ = gamepkg::present_clear();
+        let _ = gamepkg::rumble_stop(0, 1);
+        let _ = gamepkg::jaudio_allocate(5, 0, 0, 0, 128, 128, 0);
+        let _ = gamepkg::jaudio_stop(0);
+        let _ = gamepkg::jaudio_voice_params(0, 0, 0, 128, 128, 0);
+        let _ = gamepkg::jaudio_voice_automation(
+            0,
+            &[gamepkg::JAudioPoint {
+                tick: 1,
+                pitch: 0,
+                pan: 0,
+                volume: 128,
+                expression: 128,
+                filter: 0,
+            }],
+        );
+        let _ = gamepkg::jaudio_bus_params(0, 0, 0, 128, 128, 0, 1, 0, 0, 0, None);
+        let _ = gamepkg::jaudio_advance(1);
+        let _ = gamepkg::jaudio_notify(1, 0, 32028);
+        let _ = gamepkg::jaudio_disc_stream(false, 1);
+        let _ = gamepkg::jaudio_events();
+    }
     Ok(())
 }
 pub fn game_main() {

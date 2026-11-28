@@ -54,6 +54,7 @@ pub(super) fn host() -> Session<Recording> {
 fn number(bytes: Vec<u8>) -> u64 {
     u64::from_le_bytes(bytes.try_into().unwrap())
 }
+
 #[test]
 fn launch_settings_are_read_only_and_report_unsupported_without_a_launch() {
     let mut host = host();
@@ -1678,4 +1679,55 @@ fn tick_compositor_validates_clip_and_primitive_records_atomically() {
     assert_eq!(draw.solid, Some(0x102030ff));
     solid[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
     assert_eq!(host.call(70, &solid, 0), Err(Error::Invalid));
+}
+
+#[test]
+fn presentation_and_jaudio_ops_are_session_scoped_and_bounded() {
+    let mut host = host();
+    let configure = [0u32, 3, 560, 3]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(host.call(160, &configure, 0), Ok(Vec::new()));
+    let query = host.call(161, &[], 32).unwrap();
+    assert_eq!(&query[0..4], &0u32.to_le_bytes());
+    assert_eq!(&query[8..16], &0u64.to_le_bytes());
+    assert_eq!(&query[16..20], &0u32.to_le_bytes());
+    // The first DAC block is due at time zero; the first retrace is due at the
+    // first VI field deadline, not at time zero.
+    let advanced = host.call(162, &100u64.to_le_bytes(), 16).unwrap();
+    assert_eq!(&advanced[..8], &100u64.to_le_bytes());
+    assert_eq!(&advanced[8..], &1u64.to_le_bytes());
+    let events = host.call(163, &[], 24 * 256).unwrap();
+    assert_eq!(events.len(), 24);
+    assert_eq!(&events[0..4], &2u32.to_le_bytes());
+    assert_eq!(&events[4..8], &3u32.to_le_bytes());
+    assert_eq!(&events[8..12], &560u32.to_le_bytes());
+    assert_eq!(host.call(164, &[], 0), Ok(Vec::new()));
+    assert!(host.call(163, &[], 24 * 256).unwrap().is_empty());
+    let field_ns = 16_683_350u64;
+    let advanced = host.call(162, &field_ns.to_le_bytes(), 16).unwrap();
+    assert_eq!(&advanced[..8], &field_ns.to_le_bytes());
+    assert_eq!(&advanced[8..], &1u64.to_le_bytes());
+    let events = host.call(163, &[], 24 * 256).unwrap();
+    assert_eq!(events.len(), 24);
+    assert_eq!(&events[0..4], &1u32.to_le_bytes());
+    assert_eq!(&events[16..24], &0u64.to_le_bytes());
+    assert_eq!(host.call(164, &[], 0), Ok(Vec::new()));
+
+    let create = [5u32, 0, 100, (-20i32) as u32, 120, 96, 64]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let id = host.call(166, &create, 4).unwrap();
+    assert_eq!(u32::from_le_bytes(id.try_into().unwrap()), 0);
+    host.call(171, &44u64.to_le_bytes(), 0).unwrap();
+    let events = host.call(174, &[], 24 * 256).unwrap();
+    assert_eq!(events.len(), 24);
+    assert_eq!(&events[0..4], &2u32.to_le_bytes());
+    host.call(167, &u32::MAX.to_le_bytes(), 0).unwrap();
+    let events = host.call(174, &[], 24 * 256).unwrap();
+    assert_eq!(events.len(), 24);
+    assert_eq!(&events[0..4], &2u32.to_le_bytes());
+    assert_eq!(&events[4..8], &0u32.to_le_bytes());
 }

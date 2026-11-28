@@ -9,6 +9,7 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 /* Direct-compiled SIMD backend selection stays inside this GamePKG-owned
  * header. Game code calls fixed-width helpers and never sees CPUID, target
  * architecture queries, pointers or platform intrinsics. */
@@ -69,8 +70,25 @@
 #define GAMEPKG_PORT_FONT_GLYPH 75u /* font/codepoint/size u32; width/height/advance u32 + RGBA8 */
 #define GAMEPKG_PORT_J3D_STATE 156u /* template u32 + 48 state words; stable 32-byte identity */
 #define GAMEPKG_PORT_J3D_RECALL 157u /* 32-byte identity; 48 canonical state words */
+#define GAMEPKG_PORT_J3D_RASTER 175u /* identity + triangles/textures; RGBA8 frame */
+#define GAMEPKG_PORT_J3D_PROFILE 176u /* 32-byte identity; deterministic compiler profile */
 #define GAMEPKG_PORT_THP_FRAME 158u /* standard u32, start/field u64; field/deadline/callbacks */
 #define GAMEPKG_PORT_THP_DISPLAY 159u /* width/height u32 + YUV420 planes; RGBA8 */
+#define GAMEPKG_PORT_PRESENT_CONFIGURE 160u /* standard/flags/block/priority u32; empty */
+#define GAMEPKG_PORT_PRESENT_QUERY 161u /* empty; standard/video-type/field/parity/now/pending */
+#define GAMEPKG_PORT_PRESENT_ADVANCE 162u /* target ns u64; now/emitted u64 */
+#define GAMEPKG_PORT_PRESENT_EVENTS 163u /* empty; repeated 24-byte presentation events */
+#define GAMEPKG_PORT_PRESENT_CLEAR 164u /* empty; clear queued presentation events */
+#define GAMEPKG_PORT_RUMBLE_STOP 165u /* player u32, frame u64; exact-frame cancellation */
+#define GAMEPKG_PORT_JAUDIO_ALLOCATE 166u /* 7 u32; logical voice ID u32 */
+#define GAMEPKG_PORT_JAUDIO_STOP 167u /* voice u32 or 0xffffffff for all */
+#define GAMEPKG_PORT_JAUDIO_VOICE 168u /* id + pitch/pan + volume/expression/filter */
+#define GAMEPKG_PORT_JAUDIO_AUTOMATION 169u /* id/count + 28-byte points */
+#define GAMEPKG_PORT_JAUDIO_BUS 170u /* bus + parameters + route u32 */
+#define GAMEPKG_PORT_JAUDIO_ADVANCE 171u /* tick u64 */
+#define GAMEPKG_PORT_JAUDIO_NOTIFY 172u /* kind/channel/value u32 */
+#define GAMEPKG_PORT_JAUDIO_DISC 173u /* pause/prepared u32 */
+#define GAMEPKG_PORT_JAUDIO_EVENTS 174u /* repeated 24-byte typed events */
 #define GAMEPKG_PORT_CLOCK_SAMPLE 65u /* empty request; 4 LE u64: counter/frequency/uptime-ms/UTC100ns-since-1601; worker only */
 #define GAMEPKG_PORT_PERFORMANCE_SAMPLE 66u /* empty request; 3 LE u64: counter/frequency/uptime-ms; worker only; never anchors calendar */
 #define GAMEPKG_PORT_IMAGE_CREATE 20u
@@ -287,7 +305,7 @@ static inline int32_t gamepkg_font_glyph(uint32_t font,uint32_t codepoint,uint32
     return result;
 }
 /* Host-reviewed J3D/GX state identity and exact canonical recall. */
-static inline int32_t gamepkg_j3d_state(const uint32_t state[48],uint32_t template_index,uint8_t identity[32]) {
+static inline int32_t gamepkg_j3d_state(uint32_t template_index,const uint32_t state[48],uint8_t identity[32]) {
     uint8_t request[196];
     uint32_t i;
     int32_t result;
@@ -343,6 +361,196 @@ static inline int32_t gamepkg_thp_display(uint32_t width,uint32_t height,const u
     for (offset=0;offset<luma+chroma*2u;++offset) request[8u+offset]=planes[offset];
     result = gamepkg_port_call(GAMEPKG_PORT_THP_DISPLAY,request,request_bytes,rgba,needed);
     return result < 0 ? result : ((uint32_t)result==needed ? (int32_t)needed : GAMEPKG_PORT_FAILED);
+}
+/* Deterministic J3D/GX raster execution. Build requests with fixed-width
+ * fields; the host never accepts a game pointer, shader or native handle. */
+static inline int32_t gamepkg_j3d_profile(const uint8_t identity[32],uint8_t profile[32]) {
+    int32_t result;
+    if (identity==NULL || profile==NULL) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_J3D_PROFILE,identity,32,profile,32);
+    return result < 0 ? result : ((uint32_t)result==32u ? (int32_t)32 : GAMEPKG_PORT_FAILED);
+}
+static inline int32_t gamepkg_j3d_raster_header(uint8_t *request,const uint8_t identity[32],uint32_t width,uint32_t height,uint32_t triangles,uint32_t textures,uint32_t clear) {
+    if (request==NULL || identity==NULL) return GAMEPKG_PORT_INVALID;
+    memcpy(request,identity,32);
+    gamepkg_port_put_u32(request+32,width);
+    gamepkg_port_put_u32(request+36,height);
+    gamepkg_port_put_u32(request+40,triangles);
+    gamepkg_port_put_u32(request+44,textures);
+    gamepkg_port_put_u32(request+48,clear);
+    return 52;
+}
+static inline uint32_t gamepkg_f32_bits(float value) {
+    uint32_t bits;
+    memcpy(&bits,&value,4);
+    return bits;
+}
+static inline uint32_t gamepkg_j3d_nbt(int8_t normal_x,int8_t normal_y,int8_t tangent_x,int8_t tangent_y) {
+    const uint8_t bytes[4]={(uint8_t)normal_x,(uint8_t)normal_y,(uint8_t)tangent_x,(uint8_t)tangent_y};
+    uint32_t bits;
+    memcpy(&bits,bytes,4);
+    return bits;
+}
+static inline int32_t gamepkg_j3d_raster_vertex(uint8_t *at,float x,float y,float z,float u,float v,float lod,float ndl,float fog,uint32_t color,uint32_t nbt) {
+    if (at==NULL) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(at,gamepkg_f32_bits(x));
+    gamepkg_port_put_u32(at+4,gamepkg_f32_bits(y));
+    gamepkg_port_put_u32(at+8,gamepkg_f32_bits(z));
+    gamepkg_port_put_u32(at+12,gamepkg_f32_bits(u));
+    gamepkg_port_put_u32(at+16,gamepkg_f32_bits(v));
+    gamepkg_port_put_u32(at+20,gamepkg_f32_bits(lod));
+    gamepkg_port_put_u32(at+24,gamepkg_f32_bits(ndl));
+    gamepkg_port_put_u32(at+28,gamepkg_f32_bits(fog));
+    gamepkg_port_put_u32(at+32,color);
+    gamepkg_port_put_u32(at+36,nbt);
+    return 40;
+}
+static inline int32_t gamepkg_j3d_raster_texture(uint8_t *at,const uint8_t texels[84]) {
+    if (at==NULL || texels==NULL) return GAMEPKG_PORT_INVALID;
+    memcpy(at,texels,84);
+    return 84;
+}
+static inline int32_t gamepkg_j3d_raster_call(const uint8_t *request,uint32_t request_bytes,uint8_t *rgba,uint32_t rgba_bytes) {
+    if (request==NULL || rgba==NULL) return GAMEPKG_PORT_INVALID;
+    return gamepkg_port_call(GAMEPKG_PORT_J3D_RASTER,request,request_bytes,rgba,rgba_bytes);
+}
+/* Deterministic VI/DAC presentation clocks and callbacks. Events are drained;
+ * the host never invokes a game pointer or an operating-system callback. */
+static inline int32_t gamepkg_present_configure(uint32_t standard,uint32_t flags,uint32_t block_samples,uint32_t priority) {
+    uint8_t request[16];
+    gamepkg_port_put_u32(request,standard);
+    gamepkg_port_put_u32(request+4,flags);
+    gamepkg_port_put_u32(request+8,block_samples);
+    gamepkg_port_put_u32(request+12,priority);
+    return gamepkg_port_call(GAMEPKG_PORT_PRESENT_CONFIGURE,request,16,NULL,0);
+}
+static inline int32_t gamepkg_present_query(uint32_t *standard,uint32_t *video_type,uint64_t *field,uint32_t *parity,uint64_t *now_ns,uint32_t *pending) {
+    uint8_t reply[32];
+    int32_t result;
+    if (standard==NULL || video_type==NULL || field==NULL || parity==NULL || now_ns==NULL || pending==NULL) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_PRESENT_QUERY,NULL,0,reply,32);
+    if (result < 0) return result;
+    if (result!=32) return GAMEPKG_PORT_FAILED;
+    *standard=gamepkg_port_get_u32(reply);
+    *video_type=gamepkg_port_get_u32(reply+4);
+    *field=gamepkg_port_get_u64(reply+8);
+    *parity=gamepkg_port_get_u32(reply+16);
+    *now_ns=gamepkg_port_get_u64(reply+20);
+    *pending=gamepkg_port_get_u32(reply+28);
+    return 32;
+}
+static inline int32_t gamepkg_present_advance(uint64_t target_ns,uint64_t *now_ns,uint64_t *emitted) {
+    uint8_t request[8],reply[16];
+    int32_t result;
+    if (now_ns==NULL || emitted==NULL) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u64(request,target_ns);
+    result = gamepkg_port_call(GAMEPKG_PORT_PRESENT_ADVANCE,request,8,reply,16);
+    if (result < 0) return result;
+    if (result!=16) return GAMEPKG_PORT_FAILED;
+    *now_ns=gamepkg_port_get_u64(reply);
+    *emitted=gamepkg_port_get_u64(reply+8);
+    return 16;
+}
+static inline int32_t gamepkg_present_events(uint8_t *events,uint32_t capacity) {
+    if (events==NULL || (capacity%24u)!=0u) return GAMEPKG_PORT_INVALID;
+    return gamepkg_port_call(GAMEPKG_PORT_PRESENT_EVENTS,NULL,0,events,capacity);
+}
+static inline int32_t gamepkg_present_clear(void) {
+    return gamepkg_port_call(GAMEPKG_PORT_PRESENT_CLEAR,NULL,0,NULL,0);
+}
+static inline int32_t gamepkg_rumble_stop(uint32_t player,uint64_t frame) {
+    uint8_t request[12];
+    gamepkg_port_put_u32(request,player);
+    gamepkg_port_put_u64(request+4,frame);
+    return gamepkg_port_call(GAMEPKG_PORT_RUMBLE_STOP,request,12,NULL,0);
+}
+/* JAudio-style reviewed voice, bus and event controls. */
+static inline int32_t gamepkg_jaudio_allocate(uint32_t priority,uint32_t bus,int32_t pitch,int32_t pan,uint32_t volume,uint32_t expression,uint32_t filter,uint32_t *id) {
+    uint8_t request[28],reply[4];
+    int32_t result;
+    if (id==NULL) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(request,priority);
+    gamepkg_port_put_u32(request+4,bus);
+    gamepkg_port_put_u32(request+8,(uint32_t)pitch);
+    gamepkg_port_put_u32(request+12,(uint32_t)pan);
+    gamepkg_port_put_u32(request+16,volume);
+    gamepkg_port_put_u32(request+20,expression);
+    gamepkg_port_put_u32(request+24,filter);
+    result = gamepkg_port_call(GAMEPKG_PORT_JAUDIO_ALLOCATE,request,28,reply,4);
+    if (result < 0) return result;
+    if (result!=4) return GAMEPKG_PORT_FAILED;
+    *id=gamepkg_port_get_u32(reply);
+    return 4;
+}
+static inline int32_t gamepkg_jaudio_stop(uint32_t id) {
+    uint8_t request[4];
+    gamepkg_port_put_u32(request,id);
+    return gamepkg_port_call(GAMEPKG_PORT_JAUDIO_STOP,request,4,NULL,0);
+}
+static inline int32_t gamepkg_jaudio_voice(uint32_t id,int32_t pitch,int32_t pan,uint32_t volume,uint32_t expression,uint32_t filter) {
+    uint8_t request[24];
+    gamepkg_port_put_u32(request,id);
+    gamepkg_port_put_u32(request+4,(uint32_t)pitch);
+    gamepkg_port_put_u32(request+8,(uint32_t)pan);
+    gamepkg_port_put_u32(request+12,volume);
+    gamepkg_port_put_u32(request+16,expression);
+    gamepkg_port_put_u32(request+20,filter);
+    return gamepkg_port_call(GAMEPKG_PORT_JAUDIO_VOICE,request,24,NULL,0);
+}
+static inline int32_t gamepkg_jaudio_point(uint8_t *request,uint32_t index,uint64_t tick,int32_t pitch,int32_t pan,uint32_t volume,uint32_t expression,uint32_t filter) {
+    uint8_t *at=request+8+(size_t)index*28;
+    gamepkg_port_put_u64(at,tick);
+    gamepkg_port_put_u32(at+8,(uint32_t)pitch);
+    gamepkg_port_put_u32(at+12,(uint32_t)pan);
+    gamepkg_port_put_u32(at+16,volume);
+    gamepkg_port_put_u32(at+20,expression);
+    gamepkg_port_put_u32(at+24,filter);
+    return 28;
+}
+static inline int32_t gamepkg_jaudio_automation(uint32_t id,const uint8_t *points,uint32_t count) {
+    uint8_t request[8+16*28];
+    if (count==0u || count>16u || points==NULL) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(request,id);
+    gamepkg_port_put_u32(request+4,count);
+    memcpy(request+8,points,(size_t)count*28u);
+    return gamepkg_port_call(GAMEPKG_PORT_JAUDIO_AUTOMATION,request,8+(size_t)count*28u,NULL,0);
+}
+static inline int32_t gamepkg_jaudio_bus(uint32_t bus,int32_t pitch,int32_t pan,uint32_t volume,uint32_t expression,uint32_t filter,uint32_t pan_power,uint32_t pan_switch,uint32_t volume_mode,uint32_t oscillator,uint32_t route) {
+    uint8_t request[44];
+    gamepkg_port_put_u32(request,bus);
+    gamepkg_port_put_u32(request+4,(uint32_t)pitch);
+    gamepkg_port_put_u32(request+8,(uint32_t)pan);
+    gamepkg_port_put_u32(request+12,volume);
+    gamepkg_port_put_u32(request+16,expression);
+    gamepkg_port_put_u32(request+20,filter);
+    gamepkg_port_put_u32(request+24,pan_power);
+    gamepkg_port_put_u32(request+28,pan_switch);
+    gamepkg_port_put_u32(request+32,volume_mode);
+    gamepkg_port_put_u32(request+36,oscillator);
+    gamepkg_port_put_u32(request+40,route);
+    return gamepkg_port_call(GAMEPKG_PORT_JAUDIO_BUS,request,44,NULL,0);
+}
+static inline int32_t gamepkg_jaudio_advance(uint64_t tick) {
+    uint8_t request[8];
+    gamepkg_port_put_u64(request,tick);
+    return gamepkg_port_call(GAMEPKG_PORT_JAUDIO_ADVANCE,request,8,NULL,0);
+}
+static inline int32_t gamepkg_jaudio_notify(uint32_t kind,uint32_t channel,uint32_t value) {
+    uint8_t request[12];
+    gamepkg_port_put_u32(request,kind);
+    gamepkg_port_put_u32(request+4,channel);
+    gamepkg_port_put_u32(request+8,value);
+    return gamepkg_port_call(GAMEPKG_PORT_JAUDIO_NOTIFY,request,12,NULL,0);
+}
+static inline int32_t gamepkg_jaudio_disc(uint32_t pause,uint32_t prepared) {
+    uint8_t request[8];
+    gamepkg_port_put_u32(request,pause);
+    gamepkg_port_put_u32(request+4,prepared);
+    return gamepkg_port_call(GAMEPKG_PORT_JAUDIO_DISC,request,8,NULL,0);
+}
+static inline int32_t gamepkg_jaudio_events(uint8_t *events,uint32_t capacity) {
+    if (events==NULL || (capacity%24u)!=0u) return GAMEPKG_PORT_INVALID;
+    return gamepkg_port_call(GAMEPKG_PORT_JAUDIO_EVENTS,NULL,0,events,capacity);
 }
 /* Fixed-width, directly compiled SIMD helpers. Inputs/outputs are ordinary
  * fixed-width arrays, never native handles or wire structs. Reductions use a

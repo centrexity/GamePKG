@@ -1927,6 +1927,126 @@ pub fn thp_display_rgba(
     }
     Ok(reply)
 }
+
+/// Reviewed VI standard and current logical field state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentationState {
+    pub standard: u32,
+    pub video_type: u32,
+    pub field: u64,
+    pub parity: u32,
+    pub now_ns: u64,
+    pub pending: u32,
+}
+
+/// One host-owned presentation callback. Kind 1 is retrace; kind 2 is a DAC
+/// mix block with `samples` source samples at the reviewed priority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentationEvent {
+    pub kind: u32,
+    pub priority: u32,
+    pub samples: u32,
+    pub field: u64,
+}
+
+/// Configure the VI standard and callback channels. Flags bit 0 enables
+/// retrace events and bit 1 enables DAC mix events.
+pub fn present_configure(
+    standard: u32,
+    flags: u32,
+    block_samples: u32,
+    priority: u32,
+) -> std::result::Result<(), i32> {
+    if flags > 3 || priority > 7 || block_samples == 0 || block_samples > 4096 {
+        return Err(-1);
+    }
+    let request = [
+        standard.to_le_bytes(),
+        flags.to_le_bytes(),
+        block_samples.to_le_bytes(),
+        priority.to_le_bytes(),
+    ]
+    .concat();
+    if call(160, &request, &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+/// Query field parity and presentation queue state. No wall-clock value is
+/// exposed; `now_ns` is the session's reviewed logical presentation cursor.
+pub fn present_query() -> std::result::Result<PresentationState, i32> {
+    let mut reply = [0u8; 32];
+    if call(161, &[], &mut reply)? != reply.len() {
+        return Err(-3);
+    }
+    let standard = u32::from_le_bytes(reply[0..4].try_into().unwrap());
+    let parity = u32::from_le_bytes(reply[16..20].try_into().unwrap());
+    if standard > 2 || parity > 1 {
+        return Err(-3);
+    }
+    Ok(PresentationState {
+        standard,
+        video_type: u32::from_le_bytes(reply[4..8].try_into().unwrap()),
+        field: u64::from_le_bytes(reply[8..16].try_into().unwrap()),
+        parity,
+        now_ns: u64::from_le_bytes(reply[20..28].try_into().unwrap()),
+        pending: u32::from_le_bytes(reply[28..32].try_into().unwrap()),
+    })
+}
+
+/// Advance logical presentation time and return the new cursor and event count.
+pub fn present_advance(target_ns: u64) -> std::result::Result<(u64, u64), i32> {
+    let mut reply = [0u8; 16];
+    if call(162, &target_ns.to_le_bytes(), &mut reply)? != reply.len() {
+        return Err(-3);
+    }
+    Ok((
+        u64::from_le_bytes(reply[0..8].try_into().unwrap()),
+        u64::from_le_bytes(reply[8..16].try_into().unwrap()),
+    ))
+}
+
+/// Drain all pending presentation callbacks in fixed emission order.
+pub fn present_events() -> std::result::Result<Vec<PresentationEvent>, i32> {
+    let mut reply = [0u8; 24 * 256];
+    let used = call(163, &[], &mut reply)?;
+    if used % 24 != 0 {
+        return Err(-3);
+    }
+    Ok(reply[..used]
+        .as_chunks::<24>()
+        .0
+        .iter()
+        .map(|record| PresentationEvent {
+            kind: u32::from_le_bytes(record[0..4].try_into().unwrap()),
+            priority: u32::from_le_bytes(record[4..8].try_into().unwrap()),
+            samples: u32::from_le_bytes(record[8..12].try_into().unwrap()),
+            field: u64::from_le_bytes(record[16..24].try_into().unwrap()),
+        })
+        .collect())
+}
+
+/// Clear queued presentation events without moving the logical clock.
+pub fn present_clear() -> std::result::Result<(), i32> {
+    if call(164, &[], &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+/// Cancel the active rumble effect at an exact numbered frame boundary.
+pub fn rumble_stop(player: u32, frame: u64) -> std::result::Result<(), i32> {
+    if player >= 4 || frame == 0 {
+        return Err(-1);
+    }
+    let request = [player.to_le_bytes().as_slice(), &frame.to_le_bytes()].concat();
+    if call(165, &request, &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InputEvent {
     pub device: u64,
@@ -3261,6 +3381,345 @@ pub fn capture_release(id: u64) -> std::result::Result<(), i32> {
     Ok(())
 }
 
+/// One reviewed JAudio-style DSP/event record: kind 1 rate, 2 play state,
+/// 3 sample count, 4 subframe, 5 logical channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JAudioEvent {
+    pub kind: u32,
+    pub channel: u32,
+    pub value: u32,
+    pub tick: u64,
+}
+
+/// One timed voice parameter point. `tick` is a host-owned logical DSP tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JAudioPoint {
+    pub tick: u64,
+    pub pitch: i32,
+    pub pan: i32,
+    pub volume: u32,
+    pub expression: u32,
+    pub filter: u32,
+}
+
+/// Allocate a logical voice. The returned ID is a stable table index; pass
+/// `u32::MAX` to force-stop all voices. Priority-based stealing emits a logical
+/// channel event for the stopped voice.
+pub fn jaudio_allocate(
+    priority: u32,
+    bus: u32,
+    pitch: i32,
+    pan: i32,
+    volume: u32,
+    expression: u32,
+    filter: u32,
+) -> std::result::Result<u32, i32> {
+    if priority > 255
+        || bus >= 8
+        || !(-1024..=1024).contains(&pitch)
+        || !(-128..=128).contains(&pan)
+        || volume > 128
+        || expression > 128
+        || filter > 128
+    {
+        return Err(-1);
+    }
+    let request = [
+        priority.to_le_bytes(),
+        bus.to_le_bytes(),
+        (pitch as u32).to_le_bytes(),
+        (pan as u32).to_le_bytes(),
+        volume.to_le_bytes(),
+        expression.to_le_bytes(),
+        filter.to_le_bytes(),
+    ]
+    .concat();
+    let mut reply = [0u8; 4];
+    if call(166, &request, &mut reply)? != 4 {
+        return Err(-3);
+    }
+    Ok(u32::from_le_bytes(reply))
+}
+
+/// Force-stop one voice, or every voice when `id == u32::MAX`. A stopped slot
+/// emits a play-state event and becomes available for a later allocation.
+pub fn jaudio_stop(id: u32) -> std::result::Result<(), i32> {
+    if call(167, &id.to_le_bytes(), &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+/// Set immediate voice pitch/pan/volume/expression/filter parameters.
+pub fn jaudio_voice_params(
+    id: u32,
+    pitch: i32,
+    pan: i32,
+    volume: u32,
+    expression: u32,
+    filter: u32,
+) -> std::result::Result<(), i32> {
+    if !(-1024..=1024).contains(&pitch)
+        || !(-128..=128).contains(&pan)
+        || volume > 128
+        || expression > 128
+        || filter > 128
+    {
+        return Err(-1);
+    }
+    let request = [
+        id.to_le_bytes(),
+        (pitch as u32).to_le_bytes(),
+        (pan as u32).to_le_bytes(),
+        volume.to_le_bytes(),
+        expression.to_le_bytes(),
+        filter.to_le_bytes(),
+    ]
+    .concat();
+    if call(168, &request, &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+/// Add up to 16 deterministic timed parameter points to a voice.
+pub fn jaudio_voice_automation(id: u32, points: &[JAudioPoint]) -> std::result::Result<(), i32> {
+    if points.is_empty() || points.len() > 16 {
+        return Err(-1);
+    }
+    let mut request = [id.to_le_bytes(), (points.len() as u32).to_le_bytes()].concat();
+    for point in points {
+        if !(-1024..=1024).contains(&point.pitch)
+            || !(-128..=128).contains(&point.pan)
+            || point.volume > 128
+            || point.expression > 128
+            || point.filter > 128
+        {
+            return Err(-1);
+        }
+        request.extend(point.tick.to_le_bytes());
+        request.extend((point.pitch as u32).to_le_bytes());
+        request.extend((point.pan as u32).to_le_bytes());
+        request.extend(point.volume.to_le_bytes());
+        request.extend(point.expression.to_le_bytes());
+        request.extend(point.filter.to_le_bytes());
+    }
+    if call(169, &request, &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+/// Configure a DSP bus. `route == None` disables routing; otherwise it names a
+/// reviewed bus index. Pan power/switch, volume mode and oscillator are modes
+/// from the host vocabulary, not game-supplied DSP code.
+#[allow(clippy::too_many_arguments)]
+pub fn jaudio_bus_params(
+    bus: u32,
+    pitch: i32,
+    pan: i32,
+    volume: u32,
+    expression: u32,
+    filter: u32,
+    pan_power: u32,
+    pan_switch: u32,
+    volume_mode: u32,
+    oscillator: u32,
+    route: Option<u32>,
+) -> std::result::Result<(), i32> {
+    if bus >= 8
+        || !(-1024..=1024).contains(&pitch)
+        || !(-128..=128).contains(&pan)
+        || volume > 128
+        || expression > 128
+        || filter > 128
+        || !(1..=4).contains(&pan_power)
+        || pan_switch > 2
+        || volume_mode > 2
+        || oscillator > 2
+        || route.is_some_and(|route| route >= 8 || route == bus)
+    {
+        return Err(-1);
+    }
+    let request = [
+        bus.to_le_bytes(),
+        (pitch as u32).to_le_bytes(),
+        (pan as u32).to_le_bytes(),
+        volume.to_le_bytes(),
+        expression.to_le_bytes(),
+        filter.to_le_bytes(),
+        pan_power.to_le_bytes(),
+        pan_switch.to_le_bytes(),
+        volume_mode.to_le_bytes(),
+        oscillator.to_le_bytes(),
+        route.unwrap_or(u32::MAX).to_le_bytes(),
+    ]
+    .concat();
+    if call(170, &request, &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+/// Advance the reviewed DSP tick and apply due voice automation.
+pub fn jaudio_advance(tick: u64) -> std::result::Result<(), i32> {
+    if call(171, &tick.to_le_bytes(), &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+/// Report a reviewed AI/DSP event value. No callback pointer crosses the ABI.
+pub fn jaudio_notify(kind: u32, channel: u32, value: u32) -> std::result::Result<(), i32> {
+    if !(1..=5).contains(&kind) || channel >= 32 || value > 96_000 {
+        return Err(-1);
+    }
+    let request = [
+        kind.to_le_bytes(),
+        channel.to_le_bytes(),
+        value.to_le_bytes(),
+    ]
+    .concat();
+    if call(172, &request, &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+/// Disc-stream pause/prepare hook. `prepared` is a reviewed generation number.
+pub fn jaudio_disc_stream(pause: bool, prepared: u32) -> std::result::Result<(), i32> {
+    if prepared > 4096 {
+        return Err(-1);
+    }
+    let request = [(pause as u32).to_le_bytes(), prepared.to_le_bytes()].concat();
+    if call(173, &request, &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+/// Drain all pending JAudio-style events in emission order.
+pub fn jaudio_events() -> std::result::Result<Vec<JAudioEvent>, i32> {
+    let mut reply = [0u8; 24 * 256];
+    let used = call(174, &[], &mut reply)?;
+    if used % 24 != 0 {
+        return Err(-3);
+    }
+    Ok(reply[..used]
+        .as_chunks::<24>()
+        .0
+        .iter()
+        .map(|record| JAudioEvent {
+            kind: u32::from_le_bytes(record[0..4].try_into().unwrap()),
+            channel: u32::from_le_bytes(record[4..8].try_into().unwrap()),
+            value: u32::from_le_bytes(record[8..12].try_into().unwrap()),
+            tick: u64::from_le_bytes(record[16..24].try_into().unwrap()),
+        })
+        .collect())
+}
+
+/// One copied raster vertex. All floats are finite host-reviewed values; the
+/// color word is RGBA8 in little-endian byte order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct J3DVertex {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub u: f32,
+    pub v: f32,
+    pub lod: f32,
+    pub ndl: f32,
+    pub fog: f32,
+    pub color: u32,
+    /// Four little-endian signed bytes: normal x/y and tangent x/y. The host
+    /// reconstructs positive Z and derives the bitangent.
+    pub nbt: u32,
+}
+
+/// Three fixed-size mip levels: 4x4, 2x2 and 1x1 RGBA8 texels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct J3DTexture {
+    pub base: [u8; 64],
+    pub mip1: [u8; 16],
+    pub mip2: [u8; 4],
+}
+
+/// Return the deterministic compiler profile for a retained J3D/GX state.
+pub fn j3d_profile(identity: &[u8; 32]) -> std::result::Result<[u8; 32], i32> {
+    let mut reply = [0u8; 32];
+    if call(176, identity, &mut reply)? != 32 {
+        return Err(-3);
+    }
+    Ok(reply)
+}
+
+/// Render a bounded triangle list with a retained J3D/GX state. The host owns
+/// all raster state and returns only copied RGBA8 pixels.
+pub fn j3d_raster(
+    identity: &[u8; 32],
+    width: u32,
+    height: u32,
+    clear: u32,
+    triangles: &[[J3DVertex; 3]],
+    textures: &[J3DTexture],
+) -> std::result::Result<Vec<u8>, i32> {
+    if width == 0
+        || width > 512
+        || height == 0
+        || height > 512
+        || triangles.len() > 512
+        || textures.len() > 8
+        || triangles.iter().flatten().any(|vertex| {
+            !vertex.x.is_finite()
+                || !vertex.y.is_finite()
+                || !vertex.z.is_finite()
+                || !vertex.u.is_finite()
+                || !vertex.v.is_finite()
+                || !vertex.lod.is_finite()
+                || !vertex.ndl.is_finite()
+                || !vertex.fog.is_finite()
+        })
+    {
+        return Err(-1);
+    }
+    let needed = (width as usize) * (height as usize) * 4;
+    let mut request = Vec::with_capacity(52 + triangles.len() * 360 + textures.len() * 84);
+    request.extend_from_slice(identity);
+    request.extend(width.to_le_bytes());
+    request.extend(height.to_le_bytes());
+    request.extend((triangles.len() as u32).to_le_bytes());
+    request.extend((textures.len() as u32).to_le_bytes());
+    request.extend(clear.to_le_bytes());
+    for triangle in triangles {
+        for vertex in triangle {
+            for value in [
+                vertex.x.to_bits(),
+                vertex.y.to_bits(),
+                vertex.z.to_bits(),
+                vertex.u.to_bits(),
+                vertex.v.to_bits(),
+                vertex.lod.to_bits(),
+                vertex.ndl.to_bits(),
+                vertex.fog.to_bits(),
+                vertex.color,
+                vertex.nbt,
+            ] {
+                request.extend(value.to_le_bytes());
+            }
+        }
+    }
+    for texture in textures {
+        request.extend_from_slice(&texture.base);
+        request.extend_from_slice(&texture.mip1);
+        request.extend_from_slice(&texture.mip2);
+    }
+    let mut reply = vec![0u8; needed];
+    if call(175, &request, &mut reply)? != needed {
+        return Err(-3);
+    }
+    Ok(reply)
+}
+
 // Shared by every test module that embeds this binding, including generated
 // bootstrap fixtures: they all contend for the same CLIENT slot.
 #[cfg(test)]
@@ -3992,5 +4451,222 @@ mod local_clock_decode_tests {
             .concat();
             assert_eq!(local_clock_wait_decode(&value, 400, 1000, 7), Err(-3));
         }
+    }
+}
+
+#[cfg(test)]
+mod presentation_audio_raster_wire_tests {
+    use super::*;
+
+    #[test]
+    fn presentation_and_rumble_stop_helpers_use_exact_wire_layouts() {
+        let _exclusive = TEST_BINDING_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        connect_local(|operation, request, capacity| match operation {
+            160 => {
+                assert_eq!(
+                    request,
+                    [0u32, 3, 560, 3]
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            161 => {
+                assert!(request.is_empty());
+                assert_eq!(capacity, 32);
+                Ok([
+                    0u32.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
+                    4u64.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
+                    8u64.to_le_bytes().as_slice(),
+                    2u32.to_le_bytes().as_slice(),
+                ]
+                .concat())
+            }
+            162 => {
+                assert_eq!(request, 100u64.to_le_bytes());
+                assert_eq!(capacity, 16);
+                Ok([100u64, 3].into_iter().flat_map(u64::to_le_bytes).collect())
+            }
+            163 => {
+                assert!(request.is_empty());
+                assert_eq!(capacity, 24 * 256);
+                Ok([
+                    2u32.to_le_bytes().as_slice(),
+                    3u32.to_le_bytes().as_slice(),
+                    560u32.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
+                    7u64.to_le_bytes().as_slice(),
+                ]
+                .concat())
+            }
+            164 => {
+                assert!(request.is_empty());
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            165 => {
+                assert_eq!(
+                    request,
+                    [2u32.to_le_bytes().as_slice(), 9u64.to_le_bytes().as_slice()].concat()
+                );
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            _ => unreachable!(),
+        })
+        .unwrap();
+        present_configure(0, 3, 560, 3).unwrap();
+        assert_eq!(
+            present_query().unwrap(),
+            PresentationState {
+                standard: 0,
+                video_type: 0,
+                field: 4,
+                parity: 0,
+                now_ns: 8,
+                pending: 2,
+            }
+        );
+        assert_eq!(present_advance(100).unwrap(), (100, 3));
+        assert_eq!(
+            present_events().unwrap(),
+            vec![PresentationEvent {
+                kind: 2,
+                priority: 3,
+                samples: 560,
+                field: 7,
+            }]
+        );
+        present_clear().unwrap();
+        rumble_stop(2, 9).unwrap();
+        disconnect();
+    }
+
+    #[test]
+    fn jaudio_helpers_use_exact_wire_layouts() {
+        let _exclusive = TEST_BINDING_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        connect_local(|operation, request, capacity| match operation {
+            166 => {
+                assert_eq!(
+                    request,
+                    [5u32, 0, 100, -20i32 as u32, 120, 96, 64]
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(capacity, 4);
+                Ok(3u32.to_le_bytes().to_vec())
+            }
+            167 => {
+                assert_eq!(request, u32::MAX.to_le_bytes());
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            171 => {
+                assert_eq!(request, 44u64.to_le_bytes());
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            173 => {
+                assert_eq!(
+                    request,
+                    [1u32, 7]
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            174 => {
+                assert!(request.is_empty());
+                assert_eq!(capacity, 24 * 256);
+                Ok([
+                    5u32.to_le_bytes().as_slice(),
+                    2u32.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
+                    44u64.to_le_bytes().as_slice(),
+                ]
+                .concat())
+            }
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert_eq!(jaudio_allocate(5, 0, 100, -20, 120, 96, 64).unwrap(), 3);
+        jaudio_stop(u32::MAX).unwrap();
+        jaudio_advance(44).unwrap();
+        jaudio_disc_stream(true, 7).unwrap();
+        assert_eq!(
+            jaudio_events().unwrap(),
+            vec![JAudioEvent {
+                kind: 5,
+                channel: 2,
+                value: 0,
+                tick: 44,
+            }]
+        );
+        disconnect();
+    }
+
+    #[test]
+    fn j3d_profile_and_raster_helpers_use_exact_wire_layouts() {
+        let _exclusive = TEST_BINDING_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let identity = [7u8; 32];
+        connect_local(move |operation, request, capacity| match operation {
+            176 => {
+                assert_eq!(request, identity);
+                assert_eq!(capacity, 32);
+                Ok([9u8; 32].to_vec())
+            }
+            175 => {
+                assert_eq!(&request[..32], &identity);
+                assert_eq!(u32::from_le_bytes(request[32..36].try_into().unwrap()), 1);
+                assert_eq!(u32::from_le_bytes(request[36..40].try_into().unwrap()), 1);
+                let triangles = u32::from_le_bytes(request[40..44].try_into().unwrap());
+                assert_eq!(u32::from_le_bytes(request[44..48].try_into().unwrap()), 0);
+                match triangles {
+                    0 => assert_eq!(request.len(), 52),
+                    1 => assert_eq!(request.len(), 52 + 3 * 40),
+                    _ => unreachable!(),
+                }
+                assert_eq!(capacity, 4);
+                Ok(vec![if triangles == 0 { 12 } else { 11 }; 4])
+            }
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert_eq!(j3d_profile(&identity).unwrap(), [9u8; 32]);
+        let vertex = J3DVertex {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            u: 0.0,
+            v: 0.0,
+            lod: 0.0,
+            ndl: 0.0,
+            fog: 0.0,
+            color: 0,
+            nbt: 0,
+        };
+        assert_eq!(
+            j3d_raster(&identity, 1, 1, 0, &[[vertex; 3]], &[]).unwrap(),
+            vec![11; 4]
+        );
+        assert_eq!(
+            j3d_raster(&identity, 1, 1, 0, &[], &[]).unwrap(),
+            vec![12; 4]
+        );
+        disconnect();
     }
 }

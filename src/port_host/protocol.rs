@@ -7,7 +7,7 @@ const MAX_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 
 pub(super) struct Request<'a>(pub(super) &'a [u8]);
 impl<'a> Request<'a> {
-    fn bytes(&mut self, count: usize) -> Result<&'a [u8]> {
+    pub(super) fn bytes(&mut self, count: usize) -> Result<&'a [u8]> {
         let bytes = self.0.get(..count).ok_or(Error::Invalid)?;
         self.0 = &self.0[count..];
         Ok(bytes)
@@ -514,6 +514,43 @@ pub(super) fn dispatch<B: Backend>(
             ]
             .concat())
         }
+        160 => host.presentation.configure(bytes),
+        161 => {
+            room(cap, 32)?;
+            r.end()?;
+            host.presentation.query(cap)
+        }
+        162 => {
+            room(cap, 16)?;
+            host.presentation.advance(bytes)
+        }
+        163 => {
+            r.end()?;
+            host.presentation.events(cap)
+        }
+        164 => {
+            r.end()?;
+            host.presentation.clear()
+        }
+        165 => {
+            permitted(host.permissions.input)?;
+            let player = r.u32()? as usize;
+            let frame = r.u64()?;
+            r.end()?;
+            if player >= 4 || frame == 0 {
+                return Err(Error::Invalid);
+            }
+            if host.rumble_frames[player].is_some_and(|last| frame <= last) {
+                return Err(Error::Invalid);
+            }
+            let pad = host.input.gamepad(player).ok_or(Error::Denied)?;
+            if pad.device == 0 || !host.window.focused || host.window.closed {
+                return Err(Error::Denied);
+            }
+            host.backend.rumble_frame(pad.device, 0, 0, 0)?;
+            host.rumble_frames[player] = Some(frame);
+            Ok(Vec::new())
+        }
         158 => {
             room(cap, 24)?;
             let standard = r.u32()?;
@@ -568,6 +605,18 @@ pub(super) fn dispatch<B: Backend>(
                 })?;
             Ok(Vec::new())
         }
+        166 => {
+            permitted(host.permissions.audio)?;
+            room(cap, 4)?;
+            host.jaudio.allocate(bytes)
+        }
+        167..=174 => {
+            permitted(host.permissions.audio)?;
+            match op {
+                174 => host.jaudio.events(cap),
+                _ => host.jaudio.call(op, bytes),
+            }
+        }
         130..=134 | 136..=139 => {
             permitted(host.permissions.audio)?;
             if (137..=139).contains(&op) && host.window.closed {
@@ -585,7 +634,7 @@ pub(super) fn dispatch<B: Backend>(
             }
             host.backend.capture(op, bytes, cap)
         }
-        100..=129 | 135 => {
+        100..=129 | 135 | 156 | 157 | 175 | 176 => {
             if host.window.closed {
                 return Err(Error::Denied);
             }

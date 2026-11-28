@@ -17,6 +17,7 @@ pub mod diagnostics;
 mod filesystem;
 #[cfg(feature = "gui")]
 pub mod graphics;
+mod jaudio;
 #[path = "../../engines/native-services/local_runtime.rs"]
 pub mod local_runtime;
 mod media;
@@ -28,6 +29,7 @@ pub(crate) mod physical_key;
 pub mod player;
 #[cfg(any(target_os = "linux", windows))]
 pub mod preparation;
+mod presentation;
 #[cfg(any(target_os = "linux", windows))]
 pub mod process;
 mod protocol;
@@ -77,6 +79,8 @@ pub fn build_identity() -> String {
         include_str!("filesystem/windows_replace.rs"),
         include_str!("media.rs"),
         include_str!("audio_streams.rs"),
+        include_str!("jaudio.rs"),
+        include_str!("presentation.rs"),
         include_str!("capture.rs"),
         include_str!("diagnostics.rs"),
         include_str!("../audio/capture.rs"),
@@ -118,6 +122,7 @@ pub fn build_identity() -> String {
         include_str!("../../engines/native-services/lockdown.rs"),
         include_str!("desktop.rs"),
         include_str!("graphics.rs"),
+        include_str!("graphics/j3d.rs"),
         include_str!("graphics/retained.rs"),
         include_str!("graphics/state.rs"),
         include_str!("graphics/variants.rs"),
@@ -199,10 +204,12 @@ pub struct Session<B: Backend> {
     window: WindowState,
     timing: timing::Clock,
     streams: Option<audio_streams::Mixer>,
+    jaudio: jaudio::JAudio,
     leases: Vec<Arc<std::fs::File>>,
     diagnostics: diagnostics::Diagnostics,
     launch_options: Option<[u8; 8]>,
     vi_cadence: timing::ViCadence,
+    presentation: presentation::Presentation,
     /// Last accepted exact frame number for each logical player.
     rumble_frames: [Option<u64>; 4],
     tick: Option<tick_services::Services>,
@@ -223,10 +230,12 @@ impl<B: Backend> Session<B> {
             window: WindowState::default(),
             timing: timing::Clock::new(),
             streams,
+            jaudio: jaudio::JAudio::default(),
             leases: Vec::new(),
             diagnostics: diagnostics::Diagnostics::default(),
             launch_options: None,
             vi_cadence: timing::vi_cadence(timing::VI_NTSC).unwrap(),
+            presentation: presentation::Presentation::default(),
             rumble_frames: [None; 4],
             tick: None,
         }

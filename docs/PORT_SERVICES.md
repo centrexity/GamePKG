@@ -110,9 +110,12 @@ provides add, sub, bitwise and/or/xor and shifts for `u32x4`/`u32x8`; add, sub,
 mul, div, abs, neg and mul-add for `f32x4`/`f32x8`; and fixed-order
 `wrapping_sum`, `sum`, `product`, `dot`, `min` and `max` reductions. The C
 header exposes the matching `gamepkg_simd_*` functions. They compile directly
-into the game with compile-time architecture selection: no service call,
-opcode, runtime dispatch, CPUID result, pointer, intrinsic or `target_arch`
-token is exposed to game source. Reductions use a fixed lane order and any-NaN
+into the game with compile-time architecture selection: SSE2 and AVX2 on x86,
+NEON on AArch64 and a fixed scalar fallback elsewhere. Optimized native builds
+may compile GamePKG with `target-cpu=native`; the guest still receives only
+ordinary fixed-width array arguments. No service call, opcode, runtime dispatch,
+CPUID result, pointer, intrinsic or `target_arch` token is exposed to game
+source. Reductions use a fixed lane order and any-NaN
 min/max policy so every reviewed backend returns the same value; mul-add is
 mul-then-add without FMA contraction. The backend implementation lives only in
 the pinned SDK sources, so changing it changes `build_identity()` and
@@ -726,6 +729,7 @@ the connection before allocation.
 | 46 input devices | empty | repeated device u64, kind u32, logical player i32 (-1 unclaimed); no backend tokens |
 | 57 exact-frame rumble | player u32, low u32, high u32 (0..65535), frame u64 (nonzero, strictly increasing per player) | empty |
 | 58 VI cadence | standard u32 (0 NTSC/1 PAL/2 120 Hz NTSC) | period ns u64, echoed standard u32, fields per frame u32 |
+| 165 exact-frame rumble stop | player u32, nonzero strictly increasing frame u64 | empty; monotonic guard advances even when no effect is active |
 | 75 host font glyph | font u32 (0), codepoint u32, size u32 (1..32) | width/height/advance u32, then straight-alpha RGBA8 pixels |
 | 50 network | existing operation u32, existing request payload | existing service payload without its internal status byte |
 | 60 monotonic | empty | session-relative ns u64, wake generation u64 |
@@ -763,6 +767,13 @@ the connection before allocation.
 | 157 J3D/GX state recall | state identity (32 bytes) | the exact canonical 192 state bytes; Denied for unknown identity |
 | 158 THP frame plan | VI standard u32, start ns u64, field u64 | field u64, retrace deadline ns u64, DAC callbacks u32, reserved zero u32 |
 | 159 THP YUV display | width/height u32, Y/U/V420 plane bytes | straight-alpha RGBA8 pixels |
+| 160 presentation configure | standard/flags/block-samples/priority u32 | empty; resets logical clock and event queue |
+| 161 presentation query | empty | standard/video-type/field/parity/now-ns/pending, 32 bytes |
+| 162 presentation advance | target ns u64 | now ns u64, emitted count u64 |
+| 163 presentation events | empty | repeated 24-byte kind/priority/samples/reserved/field records |
+| 164 presentation clear | empty | empty; does not rewind the clock |
+| 175 J3D/GX raster | 32-byte identity, width/height/triangle/texture/clear u32, 40-byte vertices, 84-byte textures | RGBA8 pixels, at most 512x512 |
+| 176 J3D/GX profile | 32-byte identity | deterministic 32-byte compiler profile |
 
 Window commands: 0 fullscreen bool u32; 1 cursor visible bool u32; 2 cursor locked
 bool u32; 3 resize physical width/height u32; 4 close (no argument).
@@ -911,10 +922,36 @@ logic-blend-2 op, TEV stage count, two reserved zero words, then eight four-word
 TEV stage records. Flags 0..7 enable alpha test, fog, lighting, NBT, indirect,
 multitexture, logic blend 2 and cull-all. Disabled feature fields must use their
 single canonical zero encoding; TEV stages beyond the declared count must be
-zero. Values and ignored trailing bytes are rejected before any state is retained.
+zero. Each active TEV stage is opcode 0..15, source A and B selectors 0..14 and
+alpha control 0..7. Selectors 0..7 are texture slots, 8 vertex color, 9 light,
+10 previous stage, 11 one, 12 zero, 13 fog and 14 indirect; larger selectors
+are rejected rather than defaulted. Values and ignored trailing bytes are
+rejected before any state is retained.
 The host returns a stable SHA-256 identity over the signed template identity,
 sample count and canonical state; recall returns those exact bytes. The host
 never accepts game bytecode, shaders or native handles through this path.
+
+Operations 175/176 consume that retained canonical state in a bounded host
+rasterizer. Call order is: op 156 to retain a state and receive its 32-byte
+identity, then op 176 for its deterministic profile and/or op 175 to rasterize.
+Op 176 takes only the identity and returns a 32-byte digest over a domain prefix
+and all 48 canonical state words, so every retained TEV stage is proven consumed.
+Op 175 takes the identity, then width, height, triangle count, texture count and
+clear color as five LE u32 values (52 request bytes total), followed by 40-byte
+vertices and 84-byte textures. A vertex is ten LE u32 words: finite x/y/z, u/v,
+lod, ndl and fog as IEEE-754 bit patterns, RGBA8 color, then a packed NBT word.
+The NBT word is four LE signed bytes: normal x/y and tangent x/y in -127..=127;
+the host reconstructs positive Z and derives the bitangent. A texture is the
+16 RGBA8 base texels, four 2x2 mip texels and one 1x1 mip texel. The reply is
+width*height*4 RGBA8 bytes; width/height are 1..=512, triangles 0..=512,
+textures 0..=8 and the frame is at most 1 MiB. The host samples edge-clamped
+fixed mip levels with the signed LOD bias, applies multi-stage TEV combines,
+indirect and NBT tangent perturbation, vertex color and normal lighting, alpha
+compare, fog and logic-blend-2 (including XOR). Cull-all discards geometry.
+Unknown identities fail `Denied`; malformed, non-finite or oversized requests
+fail `Invalid`; a short reply buffer also fails `Invalid`. The renderer is
+host-owned and deterministic; it never interprets game code or accepts a shader,
+pointer, native handle or runtime dispatch decision.
 
 Operations 158/159 provide the THP presentation half of a port. The frame plan
 uses the same VI period as operation 58, checks the absolute field deadline, and
@@ -925,6 +962,40 @@ the reviewed four-stage GX/TEV combine path (255 scales to 256, additions add
 128 before the shift, subtractions add 127, and luma stages clamp), with linear
 4:2:0 chroma sampled in two-pixel blocks. It writes opaque RGBA8 pixels; the
 host never reads a video file or exposes a media framework to the game.
+
+Operations 160-164 add a deterministic presentation clock; they require no
+permission beyond an open session and use no wall-clock source. Call order is
+op 160 once (it resets the logical clock and queue), then repeated op 162 with a
+nondecreasing target in ns, op 163 to drain due callbacks, and op 161 at any
+time for the live field/queue snapshot. Op 161 takes no request and returns
+exactly 32 bytes: standard/video-type/next-field/parity/now-ns/pending as LE
+u32, u32, u64, u32, u64 and u32. `parity` is `field & 1`; the first field
+is zero and the first retrace is due at the reviewed VI field period. Op 160
+takes standard, flags, block-samples and priority as four LE u32 values.
+Standards are 0 NTSC, 1 PAL and 2 120 Hz NTSC; video type is 0 NTSC and 1 PAL.
+Flags bit 0 enables retrace and bit 1 enables DAC callbacks; priority is 0..=7.
+The reviewed DAC half-block (`gDacSize/2`) is exactly 560 samples at 32028 Hz;
+any other block size or unreviewed standard fails `Unsupported`. Op 162 takes a
+single LE u64 target ns and returns the now ns and emitted count as two LE u64
+values. A field is due at `field * vi_period_ns`; a DAC block is due when
+`floor(sample * 1_000_000_000 / 32028) <= target_ns`. Retrace is emitted before
+DAC work at equal time, and the DAC cursor advances by 560 samples per callback.
+Op 163 takes no request and drains up to `capacity/24` records; a non-multiple
+of 24 fails `Invalid`. Each 24-byte event is kind, priority, samples, reserved
+zero and field as LE u32/u32/u32/u32/u64. Kind 1 is a VI retrace with samples=0
+and priority=0; kind 2 is a DAC mix block with samples=560 and the configured
+priority. Op 164 clears queued events without rewinding the clock. At most 256
+events may be pending; overflow fails `Busy` without dropping already emitted
+records. A port drains these copied records and dispatches its own audited local
+tasks; GamePKG never invokes a game pointer, OS callback, interrupt or raised
+priority level.
+
+Operation 165 is an explicit exact-frame rumble cancel. It takes player u32 and
+a nonzero, strictly increasing frame u64 and returns empty. It stops the active
+effect through the same audited controller provider as operation 45 and advances
+the per-player monotonic frame guard even when no effect was active. It requires
+input permission, a claimed pad, focus and an open window; malformed or stale
+frames fail `Invalid`, and missing grants/claim/focus fail `Denied`.
 
 Input event fields: device u64, monotonic timestamp ns u64, kind u32, code u32,
 x/y f32, contact u64. Kinds, button masks, axis ranges and physical HID conventions
@@ -1464,10 +1535,44 @@ inventing consumed frames. IDs are per-session and never reused.
 | 141 capture read | ID u64, max-frames u32 (1..1600) | interleaved LE PCM16; Busy if pending/empty |
 | 142 capture status | ID u64 | captured/read/lost/queued u64, 32 bytes; Busy while starting |
 | 143 capture release | ID u64 | discard pending data, revoke even a pending/failed capture |
+| 166 JAudio voice allocate | priority/bus/pitch/pan/volume/expression/filter u32 | stable logical voice ID u32; lower-priority voice may be stolen |
+| 167 JAudio force stop | voice ID u32 or 0xffffffff | empty; emits play-state events |
+| 168 JAudio voice params | ID, pitch/pan i32, volume/expression/filter u32 | empty; immediate reviewed parameters |
+| 169 JAudio automation | ID, point count, 28-byte tick/pitch/pan/volume/expression/filter points | empty; deterministic timed parameters |
+| 170 JAudio bus params | bus, pitch/pan, volume/expression/filter, pan power/switch, volume mode, oscillator, route u32 | empty; bus routing and modes |
+| 171 JAudio advance | tick u64 | empty; applies due automation and subframe events |
+| 172 JAudio notify | kind/channel/value u32 | empty; reviewed AI/DSP notification, not a callback pointer |
+| 173 JAudio disc stream | pause u32 (0/1), prepared generation u32 | empty |
+| 174 JAudio events | empty | repeated 24-byte kind/channel/value/reserved/tick records |
 
 Output consumed means dequeued into the host mixer, **not physically heard**.
 Gain applies when frames are mixed, including a held source frame. It does not
 rewrite the samples or change stream accounting.
+
+Operations 166-174 are a separate, bounded JAudio-style control surface; they
+require the audio grant and never execute guest DSP bytecode. Voices and buses
+are host table slots with stable logical IDs while allocated: 32 voice slots and
+8 buses. Call order is op 166 to allocate a voice (or op 170 to configure a bus),
+optional ops 168/169 to set immediate or timed voice parameters, op 171 to advance
+the logical DSP tick, op 172/173 to record AI/DSP and disc-stream notifications,
+and op 174 to drain typed events. Op 167 force-stops one voice or all voices
+(`0xffffffff`); it emits a play-state event and frees that slot for reuse.
+Allocation first uses a free slot; under pressure it steals the lowest-priority
+active voice only when the new priority is strictly higher. Voice/bus pitch is
+-1024..=1024, pan -128..=128, and volume/expression/filter 0..=128; pan power is
+1..=4, pan switch/volume mode/oscillator 0..=2, and route is another bus index or
+`0xffffffff` for none. Automation takes up to 16 points per call and 32 per voice;
+each 28-byte point is tick u64, pitch/pan i32 and volume/expression/filter u32.
+Points are sorted by host tick and applied only when op 171 reaches them; op 171
+also emits one subframe event per 537 logical ticks. Tick and event values are
+session-owned integers, not wall-clock samples; op 172 accepts kinds 1 rate,
+2 play state, 3 sample count, 4 subframe and 5 logical channel, with channel 0..31
+and value 0..=96000. Op 173 takes pause 0/1 and prepared generation 0..=4096.
+Op 174 takes no request and drains up to `capacity/24` records; each is kind,
+channel, value, reserved zero and tick as LE u32/u32/u32/u32/u64. Overflow of
+the 256-event queue fails `Busy`; malformed ranges or unknown IDs fail `Invalid`.
+No game function pointer, callback object, native handle or OS priority is
+exposed.
 
 Output recording taps this session's mixed 48 kHz output streams after
 stream gain and saturation and before device resampling. It captures
