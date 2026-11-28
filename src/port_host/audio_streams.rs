@@ -1,11 +1,16 @@
 //! Session-owned PCM streams. Device consumption is distinct from physical
 //! playback; cancellation cannot recall samples already handed to a driver.
-use super::{identifier, Error, Result};
+use super::{
+    callbacks::{self, host_monotonic_ns, CallbackEvent, CallbackSink, PcmSnapshot},
+    identifier, Error, Result,
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
 };
 pub(crate) const MIX_RATE: u32 = 48_000;
+/// One bounded subframe callback every 1/240 s of real mixed audio.
+const SUBFRAME_DIVISOR: u64 = MIX_RATE as u64 / 240;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layout {
@@ -66,6 +71,12 @@ struct State {
     used: u64,
     streams: BTreeMap<u64, Stream>,
     recording: Option<Recording>,
+    callback: Option<CallbackSink>,
+    device_rate: u32,
+    mixed_frames: u64,
+    subframe_ticks: u64,
+    subframes: u64,
+    dac_stage: Vec<i16>,
 }
 struct Recording {
     id: u64,
@@ -91,6 +102,12 @@ impl Mixer {
                 used: 0,
                 streams: BTreeMap::new(),
                 recording: None,
+                callback: None,
+                device_rate: MIX_RATE,
+                mixed_frames: 0,
+                subframe_ticks: 0,
+                subframes: 0,
+                dac_stage: Vec::with_capacity(callbacks::MAX_DAC_FRAMES as usize * 2),
             })),
             layout,
             budget,
@@ -98,6 +115,35 @@ impl Mixer {
     }
     pub fn layout(&self) -> Layout {
         self.layout
+    }
+    /// Host-only attachment of the audited callback sink. No guest op can
+    /// supply a sink, pointer or native handle.
+    pub fn set_callback_sink(&self, sink: CallbackSink) {
+        if let Ok(mut state) = self.state.lock() {
+            state.callback = Some(sink);
+        }
+    }
+    /// Host audio callback declares the rate actually used by the device.
+    pub fn set_device_rate(&self, rate: u32) {
+        if !(8_000..=192_000).contains(&rate) {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.device_rate = rate;
+        }
+    }
+    /// `(device_rate, running_streams, mixed_frames, consumed_samples)`.
+    pub fn timing_status(&self) -> (u32, u32, u64, u64) {
+        let Ok(state) = self.state.lock() else {
+            return (MIX_RATE, 0, 0, 0);
+        };
+        let running = state
+            .streams
+            .values()
+            .filter(|stream| stream.running)
+            .count() as u32;
+        let consumed = state.streams.values().map(|stream| stream.consumed).sum();
+        (state.device_rate, running, state.mixed_frames, consumed)
     }
     pub fn call(&self, operation: u32, bytes: &[u8], capacity: usize) -> Result<Vec<u8>> {
         let mut r = super::protocol::Request(bytes);
@@ -332,6 +378,83 @@ impl Mixer {
                 recording.queue.push_back([frame[0], right]);
             }
         }
+        // Real mixer counters drive both callback kinds. Emitting only at a
+        // whole DAC block and at a fixed subframe divisor keeps the host queue
+        // bounded even though the device callback runs at 48 kHz.
+        let sink = state.callback.clone();
+        let mut events = Vec::new();
+        let mut pcm = None;
+        if let Some(sink) = &sink {
+            let running = state
+                .streams
+                .values()
+                .filter(|stream| stream.running)
+                .count() as u32;
+            let flags = u32::from(running != 0);
+            let right = if self.layout == Layout::Mono {
+                frame[0]
+            } else {
+                frame[1]
+            };
+            state.dac_stage.extend([frame[0], right]);
+            state.mixed_frames = state.mixed_frames.saturating_add(1);
+            if state.dac_stage.len() >= callbacks::MAX_DAC_FRAMES as usize * 2 {
+                let samples = std::mem::take(&mut state.dac_stage);
+                let pcm_seq = sink.peek_pcm_seq();
+                let host_ns = host_monotonic_ns();
+                let consumed: u64 = state.streams.values().map(|stream| stream.consumed).sum();
+                events.push(CallbackEvent {
+                    kind: callbacks::KIND_DAC,
+                    logical_id: 0,
+                    seq: 0,
+                    host_ns,
+                    field_or_sample: state.mixed_frames,
+                    value0: running,
+                    value1: pcm_seq,
+                });
+                // AI/DSP mix is the same real device boundary, reported from
+                // the audited mixer counters with deterministic priority after
+                // the DAC record at equal logical time.
+                events.push(CallbackEvent {
+                    kind: callbacks::KIND_AI,
+                    logical_id: 0,
+                    seq: 0,
+                    host_ns,
+                    field_or_sample: state.mixed_frames,
+                    value0: running,
+                    value1: consumed.min(u64::from(u32::MAX)) as u32,
+                });
+                pcm = PcmSnapshot::new(
+                    pcm_seq,
+                    state.device_rate,
+                    2,
+                    callbacks::MAX_DAC_FRAMES,
+                    flags,
+                    &samples,
+                )
+                .ok();
+            }
+            state.subframe_ticks = state.subframe_ticks.saturating_add(1);
+            if state.subframe_ticks >= SUBFRAME_DIVISOR {
+                state.subframe_ticks = 0;
+                state.subframes = state.subframes.saturating_add(1);
+                events.push(CallbackEvent {
+                    kind: callbacks::KIND_SUBFRAME,
+                    logical_id: 0,
+                    seq: 0,
+                    host_ns: host_monotonic_ns(),
+                    field_or_sample: state.subframes,
+                    value0: running,
+                    value1: state.mixed_frames.min(u64::from(u32::MAX)) as u32,
+                });
+            }
+        }
+        drop(state);
+        if let Some(sink) = sink {
+            if !events.is_empty() || pcm.is_some() {
+                let _ = sink.commit_batch(&events, pcm);
+            }
+        }
         frame
     }
     pub fn close(&self) {
@@ -516,6 +639,70 @@ mod tests {
         assert_eq!(m.frame(), [0; 6]);
         assert_eq!(counts(&m, slow), [4, 3, 1, 0]);
     }
+    #[test]
+    fn callback_pcm_captures_playback_time_gain_on_held_source_frames() {
+        use super::super::{CallbackQueue, MAX_DAC_FRAMES};
+        let queue = CallbackQueue::new(32, 4);
+        let mixer = Mixer::new(Layout::Stereo, 64 * 1024);
+        mixer.set_callback_sink(queue.sink());
+        let id = create(&mixer, 0, MAX_DAC_FRAMES * 2).unwrap();
+        let samples: Vec<i16> = (0..MAX_DAC_FRAMES as usize * 2)
+            .map(|index| if index % 2 == 0 { 400 } else { -400 })
+            .collect();
+        push(&mixer, id, &samples).unwrap();
+        action(&mixer, id, 1);
+        for _ in 0..MAX_DAC_FRAMES {
+            mixer.frame();
+        }
+        let drain = || queue.drain_resolved(32, |_| Some(1));
+        let kind = |record: &[u8; callbacks::CALLBACK_EVENT_BYTES]| {
+            u32::from_le_bytes(record[0..4].try_into().unwrap())
+        };
+        let pcm_seq = |record: &[u8; callbacks::CALLBACK_EVENT_BYTES]| {
+            u32::from_le_bytes(record[36..40].try_into().unwrap())
+        };
+        let records = drain();
+        assert!(records
+            .iter()
+            .any(|record| kind(record) == callbacks::KIND_AI));
+        let first = records
+            .iter()
+            .find(|record| kind(record) == callbacks::KIND_DAC)
+            .map(pcm_seq)
+            .unwrap();
+        let first_pcm = queue.pcm_read(first, 1).unwrap();
+        assert_eq!(&first_pcm[28..30], &400i16.to_le_bytes());
+        // Op 136 changes gain while the same source frames are still held at
+        // the mixer; no queued PCM is rewritten.
+        mixer
+            .call(
+                136,
+                &[id.to_le_bytes().as_slice(), &64u32.to_le_bytes()].concat(),
+                0,
+            )
+            .unwrap();
+        for _ in 0..MAX_DAC_FRAMES {
+            mixer.frame();
+        }
+        let records = drain();
+        assert!(records
+            .iter()
+            .any(|record| kind(record) == callbacks::KIND_AI));
+        let second = records
+            .iter()
+            .find(|record| kind(record) == callbacks::KIND_DAC)
+            .map(pcm_seq)
+            .unwrap();
+        assert_ne!(second, first);
+        let second_pcm = queue.pcm_read(second, 1).unwrap();
+        assert_eq!(&second_pcm[28..30], &200i16.to_le_bytes());
+        let (rate, running, mixed, consumed) = mixer.timing_status();
+        assert_eq!(rate, MIX_RATE);
+        assert_eq!(running, 1);
+        assert_eq!(mixed, u64::from(MAX_DAC_FRAMES * 2));
+        assert_eq!(consumed, u64::from(MAX_DAC_FRAMES * 2));
+    }
+
     #[test]
     fn layouts_channels_saturation_limits_handles_and_malformed_packets() {
         let m = Mixer::new(Layout::Surround51, 65536);

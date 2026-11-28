@@ -3720,6 +3720,931 @@ pub fn j3d_raster(
     Ok(reply)
 }
 
+/// One copied v2 raster vertex. The first nine words are finite IEEE floats;
+/// the last two are the packed RGBA color and four signed NBT bytes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct J3DVertexV2 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+    pub u: f32,
+    pub v: f32,
+    pub lod: f32,
+    pub ndl: f32,
+    pub fog: f32,
+    pub color: u32,
+    pub nbt: u32,
+}
+
+/// Three fixed mip levels and an optional bounded TLUT. Format 0 has no TLUT;
+/// formats 1..=3 carry exactly 512 copied bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct J3DTextureV2 {
+    pub base: [u8; 64],
+    pub mip1: [u8; 16],
+    pub mip2: [u8; 4],
+    pub tlut_format: u32,
+    pub tlut: Vec<u8>,
+}
+
+/// The exact 32-byte identity followed by 226 canonical state words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct J3DMaterialRecall {
+    pub identity: [u8; 32],
+    pub state: Vec<u32>,
+}
+
+/// Planes selected by a v2 raster reply mask. Unselected planes are empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct J3DRasterV2Reply {
+    pub rgba: Vec<u8>,
+    pub depth: Vec<u8>,
+    pub stencil: Vec<u8>,
+}
+
+/// Host-owned callback capability snapshot. `flags` bit 0 reports queue
+/// overflow; every other field is a copied numeric fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallbackCapabilities {
+    pub supported_mask: u32,
+    pub active_mask: u32,
+    pub max_dac_frames: u32,
+    pub flags: u32,
+}
+
+/// Exact host VI observation returned by operation 187.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostViState {
+    pub present_field: u64,
+    pub parity: u32,
+    pub standard: u32,
+    pub present_ns: u64,
+    pub source_flags: u32,
+    pub reserved: u32,
+}
+
+/// Exact host AI observation returned by operation 188.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostAiState {
+    pub output_rate_hz: u32,
+    pub dac_rate_hz: u32,
+    pub running_streams: u32,
+    pub flags: u32,
+    pub mixed_frames: u64,
+    pub consumed_samples: u64,
+}
+
+/// One fixed 40-byte host callback record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallbackRecord {
+    pub kind: u32,
+    pub logical_id: u32,
+    pub seq: u64,
+    pub host_ns: u64,
+    pub field_or_sample: u64,
+    pub value0: u32,
+    pub value1: u32,
+}
+
+/// A 28-byte header followed by interleaved stereo PCM16LE samples.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PcmRead {
+    pub seq: u64,
+    pub sample_rate_hz: u32,
+    pub channels: u32,
+    pub frames: u32,
+    pub flags: u32,
+    pub samples: Vec<i16>,
+}
+
+/// One copied THP chunk with its host timeline facts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThpChunk {
+    pub seq: u64,
+    pub offset: u64,
+    pub bytes: Vec<u8>,
+    pub flags: u32,
+    pub field: u64,
+    pub dac_sample: u64,
+}
+
+/// Exact THP read-ahead status returned by operation 193.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThpReadStatus {
+    pub stream: u64,
+    pub total: u64,
+    pub consumed: u64,
+    pub queued: u32,
+    pub flags: u32,
+    pub field: u64,
+    pub dac_sample: u64,
+}
+
+/// One 32-byte font glyph record. Bearing words are signed little-endian.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontGlyphRecord {
+    pub codepoint: u32,
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub advance: u32,
+    pub bearing_x: i32,
+    pub bearing_y: i32,
+}
+
+/// One 12-byte signed kerning pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontKernRecord {
+    pub first: u32,
+    pub second: u32,
+    pub offset: i32,
+}
+
+/// A copied RGBA8 atlas with fixed-width glyph and kern records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontAtlas<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub flags: u32,
+    pub reserved: u32,
+    pub rgba: &'a [u8],
+    pub glyphs: &'a [FontGlyphRecord],
+    pub kerns: &'a [FontKernRecord],
+}
+
+/// A scaled font glyph: 24-byte metrics header followed by RGBA8 pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontAtlasGlyph {
+    pub width: u32,
+    pub height: u32,
+    pub advance: u32,
+    pub bearing_x: i32,
+    pub bearing_y: i32,
+    pub reserved: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Exact 16-byte font measurement result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontMeasure {
+    pub advance: u32,
+    pub glyph_count: u32,
+    pub reserved0: u32,
+    pub reserved1: u32,
+}
+
+const J3D_STATE_V2_WORDS: usize = 226;
+const J3D_STATE_V2_BYTES: usize = J3D_STATE_V2_WORDS * 4;
+const J3D_FRAMEBUFFER_MAX_DIMENSION: u32 = 512;
+const CALLBACK_EVENT_BYTES: usize = 40;
+const MAX_DAC_FRAMES: u32 = 560;
+const PCM_HEADER_BYTES: usize = 28;
+const THP_CHUNK_HEADER_BYTES: usize = 44;
+const THP_STATUS_BYTES: usize = 48;
+const FONT_GLYPH_REPLY_HEADER_BYTES: usize = 24;
+
+/// Derive the stable 32-byte identity of 226 canonical v2 state words.
+pub fn j3d_material_identity_v2(
+    template: u32,
+    state: &[u32; J3D_STATE_V2_WORDS],
+) -> std::result::Result<[u8; 32], i32> {
+    let mut request = Vec::with_capacity(8 + J3D_STATE_V2_BYTES);
+    request.extend_from_slice(&template.to_le_bytes());
+    request.extend_from_slice(&2u32.to_le_bytes());
+    for word in state {
+        request.extend_from_slice(&word.to_le_bytes());
+    }
+    let mut reply = [0u8; 32];
+    if call(177, &request, &mut reply)? != 32 {
+        return Err(-3);
+    }
+    Ok(reply)
+}
+
+/// Install a reviewed v2 identity as a stable, never-reused material ID.
+pub fn j3d_material_create(identity: &[u8; 32]) -> std::result::Result<u64, i32> {
+    let mut reply = [0u8; 8];
+    if call(178, identity, &mut reply)? != 8 {
+        return Err(-3);
+    }
+    Ok(u64::from_le_bytes(reply))
+}
+
+/// Recall the exact identity and canonical state words of a retained material.
+pub fn j3d_material_recall(material: u64) -> std::result::Result<J3DMaterialRecall, i32> {
+    let mut reply = [0u8; 32 + J3D_STATE_V2_BYTES];
+    if call(179, &material.to_le_bytes(), &mut reply)? != reply.len() {
+        return Err(-3);
+    }
+    j3d_material_recall_decode(&reply)
+}
+
+fn j3d_material_recall_decode(reply: &[u8]) -> std::result::Result<J3DMaterialRecall, i32> {
+    if reply.len() != 32 + J3D_STATE_V2_BYTES {
+        return Err(-3);
+    }
+    let mut identity = [0u8; 32];
+    identity.copy_from_slice(&reply[..32]);
+    let state = reply[32..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_le_bytes(*word))
+        .collect();
+    Ok(J3DMaterialRecall { identity, state })
+}
+
+/// Release a v2 material. Release is not idempotent and IDs are never reused.
+pub fn j3d_material_release(material: u64) -> std::result::Result<(), i32> {
+    if call(180, &material.to_le_bytes(), &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+/// Create a bounded host-owned software framebuffer for v2 raster replies.
+pub fn j3d_framebuffer_create(
+    width: u32,
+    height: u32,
+    format: u32,
+) -> std::result::Result<u64, i32> {
+    if width == 0
+        || height == 0
+        || width > J3D_FRAMEBUFFER_MAX_DIMENSION
+        || height > J3D_FRAMEBUFFER_MAX_DIMENSION
+        || format > 2
+    {
+        return Err(-1);
+    }
+    let request = [
+        width.to_le_bytes(),
+        height.to_le_bytes(),
+        format.to_le_bytes(),
+    ]
+    .concat();
+    let mut reply = [0u8; 8];
+    if call(181, &request, &mut reply)? != 8 {
+        return Err(-3);
+    }
+    Ok(u64::from_le_bytes(reply))
+}
+
+/// Clear selected RGBA, depth and stencil planes with exact copied values.
+pub fn j3d_framebuffer_clear(
+    framebuffer: u64,
+    flags: u32,
+    rgba: u32,
+    depth: f32,
+    stencil: u32,
+) -> std::result::Result<(), i32> {
+    if flags > 7 || !depth.is_finite() || stencil > 255 {
+        return Err(-1);
+    }
+    let request = [
+        framebuffer.to_le_bytes().as_slice(),
+        flags.to_le_bytes().as_slice(),
+        rgba.to_le_bytes().as_slice(),
+        depth.to_bits().to_le_bytes().as_slice(),
+        stencil.to_le_bytes().as_slice(),
+    ]
+    .concat();
+    if call(182, &request, &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+fn j3d_raster_v2_reply_shape(reply_mask: u32, reply_len: usize) -> std::result::Result<usize, i32> {
+    if reply_mask > 7 {
+        return Err(-1);
+    }
+    if reply_mask == 0 {
+        return if reply_len == 0 { Ok(0) } else { Err(-1) };
+    }
+    let units = ((reply_mask & 1 != 0) as usize) * 4
+        + ((reply_mask & 2 != 0) as usize) * 4
+        + ((reply_mask & 4 != 0) as usize);
+    if reply_len == 0
+        || reply_len % units != 0
+        || reply_len / units == 0
+        || reply_len / units > (J3D_FRAMEBUFFER_MAX_DIMENSION as usize) * 512
+    {
+        return Err(-1);
+    }
+    Ok(reply_len / units)
+}
+
+fn j3d_raster_v2_decode(
+    reply: &[u8],
+    reply_mask: u32,
+) -> std::result::Result<J3DRasterV2Reply, i32> {
+    let pixels = j3d_raster_v2_reply_shape(reply_mask, reply.len())?;
+    let mut out = J3DRasterV2Reply::default();
+    let mut offset = 0;
+    if reply_mask & 1 != 0 {
+        let end = offset + pixels * 4;
+        out.rgba.extend_from_slice(&reply[offset..end]);
+        offset = end;
+    }
+    if reply_mask & 2 != 0 {
+        let end = offset + pixels * 4;
+        out.depth.extend_from_slice(&reply[offset..end]);
+        offset = end;
+    }
+    if reply_mask & 4 != 0 {
+        let end = offset + pixels;
+        out.stencil.extend_from_slice(&reply[offset..end]);
+        offset = end;
+    }
+    if offset != reply.len() {
+        return Err(-3);
+    }
+    Ok(out)
+}
+
+/// Render a bounded v2 triangle list into a retained framebuffer. The caller
+/// supplies the exact host reply length derived from the framebuffer size and
+/// mask; selected planes are returned in mask order RGBA, depth, stencil.
+pub fn j3d_raster_v2(
+    material: u64,
+    framebuffer: u64,
+    triangles: &[[J3DVertexV2; 3]],
+    textures: &[J3DTextureV2],
+    reply_mask: u32,
+    reply_len: usize,
+) -> std::result::Result<J3DRasterV2Reply, i32> {
+    if triangles.len() > 512 || textures.len() > 8 {
+        return Err(-1);
+    }
+    j3d_raster_v2_reply_shape(reply_mask, reply_len)?;
+    if triangles.iter().flatten().any(|vertex| {
+        !vertex.x.is_finite()
+            || !vertex.y.is_finite()
+            || !vertex.z.is_finite()
+            || vertex.w <= 0.0
+            || !vertex.w.is_finite()
+            || !vertex.u.is_finite()
+            || !vertex.v.is_finite()
+            || !vertex.lod.is_finite()
+            || !vertex.ndl.is_finite()
+            || !vertex.fog.is_finite()
+    }) || textures.iter().any(|texture| {
+        texture.tlut_format > 3
+            || (texture.tlut_format == 0 && !texture.tlut.is_empty())
+            || (texture.tlut_format != 0 && texture.tlut.len() != 512)
+    }) {
+        return Err(-1);
+    }
+    let mut request = Vec::with_capacity(
+        28 + triangles.len() * 132
+            + textures
+                .iter()
+                .map(|texture| 88 + texture.tlut.len())
+                .sum::<usize>(),
+    );
+    request.extend_from_slice(&material.to_le_bytes());
+    request.extend_from_slice(&framebuffer.to_le_bytes());
+    request.extend_from_slice(&(triangles.len() as u32).to_le_bytes());
+    request.extend_from_slice(&(textures.len() as u32).to_le_bytes());
+    request.extend_from_slice(&reply_mask.to_le_bytes());
+    for triangle in triangles {
+        for vertex in triangle {
+            for value in [
+                vertex.x.to_bits(),
+                vertex.y.to_bits(),
+                vertex.z.to_bits(),
+                vertex.w.to_bits(),
+                vertex.u.to_bits(),
+                vertex.v.to_bits(),
+                vertex.lod.to_bits(),
+                vertex.ndl.to_bits(),
+                vertex.fog.to_bits(),
+                vertex.color,
+                vertex.nbt,
+            ] {
+                request.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    for texture in textures {
+        request.extend_from_slice(&texture.base);
+        request.extend_from_slice(&texture.mip1);
+        request.extend_from_slice(&texture.mip2);
+        request.extend_from_slice(&texture.tlut_format.to_le_bytes());
+        request.extend_from_slice(&(texture.tlut.len() as u32).to_le_bytes());
+        request.extend_from_slice(&texture.tlut);
+    }
+    let mut reply = vec![0u8; reply_len];
+    if call(183, &request, &mut reply)? != reply_len {
+        return Err(-3);
+    }
+    j3d_raster_v2_decode(&reply, reply_mask)
+}
+
+/// Return the deterministic compiler profile of a retained v2 material.
+pub fn j3d_profile_v2(material: u64) -> std::result::Result<[u8; 32], i32> {
+    let mut reply = [0u8; 32];
+    if call(184, &material.to_le_bytes(), &mut reply)? != 32 {
+        return Err(-3);
+    }
+    Ok(reply)
+}
+
+/// Register a host-invoked logical callback ID. Kinds are 1 VI retrace, 2 DAC
+/// mix, 3 AI/DSP mix and 4 subframe. No pointer or native handle crosses.
+pub fn callback_register(kind: u32, logical_id: u32) -> std::result::Result<(), i32> {
+    if !(1..=4).contains(&kind) || logical_id == 0 {
+        return Err(-1);
+    }
+    let request = [kind.to_le_bytes(), logical_id.to_le_bytes()].concat();
+    if call(185, &request, &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+fn callback_capabilities_decode(reply: &[u8]) -> std::result::Result<CallbackCapabilities, i32> {
+    if reply.len() != 16 {
+        return Err(-3);
+    }
+    let capabilities = CallbackCapabilities {
+        supported_mask: u32_at(reply, 0),
+        active_mask: u32_at(reply, 4),
+        max_dac_frames: u32_at(reply, 8),
+        flags: u32_at(reply, 12),
+    };
+    if capabilities.supported_mask & !0x1e != 0
+        || capabilities.active_mask & !capabilities.supported_mask != 0
+        || capabilities.max_dac_frames == 0
+        || capabilities.flags & !1 != 0
+    {
+        return Err(-3);
+    }
+    Ok(capabilities)
+}
+
+/// Read the bounded set of host callback kinds and queue limits.
+pub fn callback_capabilities() -> std::result::Result<CallbackCapabilities, i32> {
+    let mut reply = [0u8; 16];
+    if call(186, &[], &mut reply)? != 16 {
+        return Err(-3);
+    }
+    callback_capabilities_decode(&reply)
+}
+
+fn host_vi_state_decode(reply: &[u8]) -> std::result::Result<HostViState, i32> {
+    if reply.len() != 32 || u32_at(reply, 28) != 0 {
+        return Err(-3);
+    }
+    Ok(HostViState {
+        present_field: u64_at(reply, 0),
+        parity: u32_at(reply, 8),
+        standard: u32_at(reply, 12),
+        present_ns: u64_at(reply, 16),
+        source_flags: u32_at(reply, 24),
+        reserved: u32_at(reply, 28),
+    })
+}
+
+/// Copy the host VI facts observed at the actual present site.
+pub fn host_vi_state() -> std::result::Result<HostViState, i32> {
+    let mut reply = [0u8; 32];
+    if call(187, &[], &mut reply)? != 32 {
+        return Err(-3);
+    }
+    host_vi_state_decode(&reply)
+}
+
+fn host_ai_state_decode(reply: &[u8]) -> std::result::Result<HostAiState, i32> {
+    if reply.len() != 32 {
+        return Err(-3);
+    }
+    Ok(HostAiState {
+        output_rate_hz: u32_at(reply, 0),
+        dac_rate_hz: u32_at(reply, 4),
+        running_streams: u32_at(reply, 8),
+        flags: u32_at(reply, 12),
+        mixed_frames: u64_at(reply, 16),
+        consumed_samples: u64_at(reply, 24),
+    })
+}
+
+/// Copy the host AI facts observed at the actual audio mix site.
+pub fn host_ai_state() -> std::result::Result<HostAiState, i32> {
+    let mut reply = [0u8; 32];
+    if call(188, &[], &mut reply)? != 32 {
+        return Err(-3);
+    }
+    host_ai_state_decode(&reply)
+}
+
+fn callback_record_decode(record: &[u8]) -> std::result::Result<CallbackRecord, i32> {
+    if record.len() != CALLBACK_EVENT_BYTES {
+        return Err(-3);
+    }
+    let decoded = CallbackRecord {
+        kind: u32_at(record, 0),
+        logical_id: u32_at(record, 4),
+        seq: u64_at(record, 8),
+        host_ns: u64_at(record, 16),
+        field_or_sample: u64_at(record, 24),
+        value0: u32_at(record, 32),
+        value1: u32_at(record, 36),
+    };
+    if !(1..=4).contains(&decoded.kind) || decoded.logical_id == 0 {
+        return Err(-3);
+    }
+    Ok(decoded)
+}
+
+fn callback_drain_decode(reply: &[u8]) -> std::result::Result<Vec<CallbackRecord>, i32> {
+    if reply.len() % CALLBACK_EVENT_BYTES != 0 {
+        return Err(-3);
+    }
+    reply
+        .as_chunks::<CALLBACK_EVENT_BYTES>()
+        .0
+        .iter()
+        .map(|record| callback_record_decode(record))
+        .collect()
+}
+
+/// Drain at most `max_records` fixed-size callback records into an exact byte
+/// capacity. Unregistered kinds are consumed but never exposed to the guest.
+pub fn callback_drain(
+    max_records: u32,
+    capacity: u32,
+) -> std::result::Result<Vec<CallbackRecord>, i32> {
+    if max_records == 0
+        || capacity as usize > MAX
+        || capacity < CALLBACK_EVENT_BYTES as u32
+        || capacity as usize % CALLBACK_EVENT_BYTES != 0
+    {
+        return Err(-1);
+    }
+    let request = [max_records.to_le_bytes(), capacity.to_le_bytes()].concat();
+    let mut reply = vec![0u8; capacity as usize];
+    let used = call(189, &request, &mut reply)?;
+    if used % CALLBACK_EVENT_BYTES != 0 {
+        return Err(-3);
+    }
+    callback_drain_decode(&reply[..used])
+}
+
+fn callback_pcm_read_decode(reply: &[u8], max_frames: u32) -> std::result::Result<PcmRead, i32> {
+    if reply.len() < PCM_HEADER_BYTES {
+        return Err(-3);
+    }
+    let sample_rate_hz = u32_at(reply, 8);
+    let channels = u32_at(reply, 12);
+    let frames = u32_at(reply, 16);
+    if !(8_000..=192_000).contains(&sample_rate_hz)
+        || channels != 2
+        || frames == 0
+        || frames > max_frames
+        || frames > MAX_DAC_FRAMES
+        || u32_at(reply, 24) != 0
+        || reply.len() != PCM_HEADER_BYTES + frames as usize * 4
+    {
+        return Err(-3);
+    }
+    Ok(PcmRead {
+        seq: u64_at(reply, 0),
+        sample_rate_hz,
+        channels,
+        frames,
+        flags: u32_at(reply, 20),
+        samples: reply[PCM_HEADER_BYTES..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|sample| i16::from_le_bytes(*sample))
+            .collect(),
+    })
+}
+
+/// Read one bounded interleaved stereo PCM16LE snapshot by host sequence.
+pub fn callback_pcm_read(
+    seq: u32,
+    max_frames: u32,
+    capacity: u32,
+) -> std::result::Result<PcmRead, i32> {
+    if max_frames == 0
+        || max_frames > MAX_DAC_FRAMES
+        || capacity as usize > MAX
+        || (capacity as usize) < PCM_HEADER_BYTES + max_frames as usize * 4
+    {
+        return Err(-1);
+    }
+    let request = [
+        seq.to_le_bytes(),
+        max_frames.to_le_bytes(),
+        capacity.to_le_bytes(),
+    ]
+    .concat();
+    let mut reply = vec![0u8; capacity as usize];
+    let used = call(190, &request, &mut reply)?;
+    callback_pcm_read_decode(&reply[..used], max_frames)
+}
+
+/// Create a bounded host read-ahead stream over a reviewed read-only grant.
+pub fn thp_read_stream_create(
+    grant: u64,
+    start: u64,
+    length: u64,
+    chunk: u32,
+    slots: u32,
+    name: &str,
+) -> std::result::Result<u64, i32> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 4096
+        || text_component(bytes).is_err()
+        || chunk == 0
+        || chunk > 65_536
+        || !(2..=4).contains(&slots)
+        || length == 0
+        || length > 67_108_864
+        || start.checked_add(length).is_none()
+    {
+        return Err(-1);
+    }
+    let mut request = Vec::with_capacity(28 + bytes.len());
+    request.extend_from_slice(&grant.to_le_bytes());
+    request.extend_from_slice(&start.to_le_bytes());
+    request.extend_from_slice(&length.to_le_bytes());
+    request.extend_from_slice(&chunk.to_le_bytes());
+    request.extend_from_slice(&slots.to_le_bytes());
+    request.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    request.extend_from_slice(bytes);
+    let mut reply = [0u8; 8];
+    if call(191, &request, &mut reply)? != 8 {
+        return Err(-3);
+    }
+    Ok(u64::from_le_bytes(reply))
+}
+
+fn thp_chunk_decode(reply: &[u8], max_bytes: u32) -> std::result::Result<ThpChunk, i32> {
+    if reply.len() < THP_CHUNK_HEADER_BYTES {
+        return Err(-3);
+    }
+    let bytes = u32_at(reply, 16) as usize;
+    if bytes == 0
+        || bytes > max_bytes as usize
+        || reply.len() != THP_CHUNK_HEADER_BYTES + bytes
+        || u32_at(reply, 40) != 0
+        || u32_at(reply, 20) > 7
+    {
+        return Err(-3);
+    }
+    Ok(ThpChunk {
+        seq: u64_at(reply, 0),
+        offset: u64_at(reply, 8),
+        bytes: reply[THP_CHUNK_HEADER_BYTES..].to_vec(),
+        flags: u32_at(reply, 20),
+        field: u64_at(reply, 24),
+        dac_sample: u64_at(reply, 32),
+    })
+}
+
+/// Drain one encoded THP chunk with its fixed 44-byte copied header.
+pub fn thp_read_chunk(
+    stream: u64,
+    max_bytes: u32,
+    capacity: u32,
+) -> std::result::Result<ThpChunk, i32> {
+    if max_bytes == 0
+        || max_bytes > 65_536
+        || capacity as usize > MAX
+        || (capacity as usize) < THP_CHUNK_HEADER_BYTES + max_bytes as usize
+    {
+        return Err(-1);
+    }
+    let request = [
+        stream.to_le_bytes().as_slice(),
+        max_bytes.to_le_bytes().as_slice(),
+        capacity.to_le_bytes().as_slice(),
+    ]
+    .concat();
+    let mut reply = vec![0u8; capacity as usize];
+    let used = call(192, &request, &mut reply)?;
+    thp_chunk_decode(&reply[..used], max_bytes)
+}
+
+fn thp_status_decode(reply: &[u8], stream: u64) -> std::result::Result<ThpReadStatus, i32> {
+    if reply.len() != THP_STATUS_BYTES || u64_at(reply, 0) != stream || u32_at(reply, 28) > 7 {
+        return Err(-3);
+    }
+    Ok(ThpReadStatus {
+        stream: u64_at(reply, 0),
+        total: u64_at(reply, 8),
+        consumed: u64_at(reply, 16),
+        queued: u32_at(reply, 24),
+        flags: u32_at(reply, 28),
+        field: u64_at(reply, 32),
+        dac_sample: u64_at(reply, 40),
+    })
+}
+
+/// Read the exact 48-byte THP read-ahead status record.
+pub fn thp_read_status(stream: u64) -> std::result::Result<ThpReadStatus, i32> {
+    let mut reply = [0u8; THP_STATUS_BYTES];
+    if call(193, &stream.to_le_bytes(), &mut reply)? != THP_STATUS_BYTES {
+        return Err(-3);
+    }
+    thp_status_decode(&reply, stream)
+}
+
+/// Stop the host worker and release a THP stream. Release is not idempotent.
+pub fn thp_read_release(stream: u64) -> std::result::Result<(), i32> {
+    if call(194, &stream.to_le_bytes(), &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
+fn font_atlas_create_request(atlas: &FontAtlas<'_>) -> std::result::Result<Vec<u8>, i32> {
+    if atlas.width == 0
+        || atlas.height == 0
+        || atlas.width > 1024
+        || atlas.height > 1024
+        || atlas.flags != 0
+        || atlas.reserved != 0
+        || atlas.glyphs.len() > 512
+        || atlas.kerns.len() > 8192
+    {
+        return Err(-1);
+    }
+    let pixels = (atlas.width as usize)
+        .checked_mul(atlas.height as usize)
+        .and_then(|count| count.checked_mul(4))
+        .ok_or(-1)?;
+    if pixels > 4 * 1024 * 1024 || atlas.rgba.len() != pixels {
+        return Err(-1);
+    }
+    let request_len = 24 + pixels + atlas.glyphs.len() * 32 + atlas.kerns.len() * 12;
+    if request_len > MAX {
+        return Err(-1);
+    }
+    for (index, glyph) in atlas.glyphs.iter().enumerate() {
+        if u64::from(glyph.x) + u64::from(glyph.w) > u64::from(atlas.width)
+            || u64::from(glyph.y) + u64::from(glyph.h) > u64::from(atlas.height)
+            || atlas.glyphs[..index]
+                .iter()
+                .any(|other| other.codepoint == glyph.codepoint)
+        {
+            return Err(-1);
+        }
+        if glyph.w != 0 && glyph.h != 0 {
+            for other in &atlas.glyphs[..index] {
+                if other.w != 0
+                    && other.h != 0
+                    && u64::from(other.x) < u64::from(glyph.x) + u64::from(glyph.w)
+                    && u64::from(glyph.x) < u64::from(other.x) + u64::from(other.w)
+                    && u64::from(other.y) < u64::from(glyph.y) + u64::from(glyph.h)
+                    && u64::from(glyph.y) < u64::from(other.y) + u64::from(other.h)
+                {
+                    return Err(-1);
+                }
+            }
+        }
+    }
+    let mut request = Vec::with_capacity(request_len);
+    request.extend_from_slice(&atlas.width.to_le_bytes());
+    request.extend_from_slice(&atlas.height.to_le_bytes());
+    request.extend_from_slice(&(atlas.glyphs.len() as u32).to_le_bytes());
+    request.extend_from_slice(&(atlas.kerns.len() as u32).to_le_bytes());
+    request.extend_from_slice(&atlas.flags.to_le_bytes());
+    request.extend_from_slice(&atlas.reserved.to_le_bytes());
+    request.extend_from_slice(atlas.rgba);
+    for glyph in atlas.glyphs {
+        request.extend_from_slice(&glyph.codepoint.to_le_bytes());
+        request.extend_from_slice(&glyph.x.to_le_bytes());
+        request.extend_from_slice(&glyph.y.to_le_bytes());
+        request.extend_from_slice(&glyph.w.to_le_bytes());
+        request.extend_from_slice(&glyph.h.to_le_bytes());
+        request.extend_from_slice(&glyph.advance.to_le_bytes());
+        request.extend_from_slice(&glyph.bearing_x.to_le_bytes());
+        request.extend_from_slice(&glyph.bearing_y.to_le_bytes());
+    }
+    for (index, kern) in atlas.kerns.iter().enumerate() {
+        if atlas.kerns[..index]
+            .iter()
+            .any(|other| other.first == kern.first && other.second == kern.second)
+        {
+            return Err(-1);
+        }
+        request.extend_from_slice(&kern.first.to_le_bytes());
+        request.extend_from_slice(&kern.second.to_le_bytes());
+        request.extend_from_slice(&kern.offset.to_le_bytes());
+    }
+    Ok(request)
+}
+
+/// Install a copied RGBA8 glyph atlas with exact records; no native font API,
+/// file handle or pointer survives the call.
+pub fn font_atlas_create(atlas: &FontAtlas<'_>) -> std::result::Result<u64, i32> {
+    let request = font_atlas_create_request(atlas)?;
+    let mut reply = [0u8; 8];
+    if call(195, &request, &mut reply)? != 8 {
+        return Err(-3);
+    }
+    Ok(u64::from_le_bytes(reply))
+}
+
+fn font_atlas_glyph_decode(reply: &[u8]) -> std::result::Result<FontAtlasGlyph, i32> {
+    if reply.len() < FONT_GLYPH_REPLY_HEADER_BYTES || u32_at(reply, 20) != 0 {
+        return Err(-3);
+    }
+    let width = u32_at(reply, 0);
+    let height = u32_at(reply, 4);
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|count| count.checked_mul(4))
+        .ok_or(-3)?;
+    if reply.len() != FONT_GLYPH_REPLY_HEADER_BYTES + pixels {
+        return Err(-3);
+    }
+    Ok(FontAtlasGlyph {
+        width,
+        height,
+        advance: u32_at(reply, 8),
+        bearing_x: i32::from_le_bytes(fixed4(reply, 12)),
+        bearing_y: i32::from_le_bytes(fixed4(reply, 16)),
+        reserved: u32_at(reply, 20),
+        rgba: reply[FONT_GLYPH_REPLY_HEADER_BYTES..].to_vec(),
+    })
+}
+
+/// Rasterize one atlas glyph at an integer scale (0 means original size). The
+/// caller supplies the exact metrics-plus-pixels reply length.
+pub fn font_atlas_glyph(
+    font: u64,
+    codepoint: u32,
+    scale: u32,
+    reply_len: usize,
+) -> std::result::Result<FontAtlasGlyph, i32> {
+    if scale > 4 || !(FONT_GLYPH_REPLY_HEADER_BYTES..=MAX).contains(&reply_len) {
+        return Err(-1);
+    }
+    let request = [
+        font.to_le_bytes().as_slice(),
+        codepoint.to_le_bytes().as_slice(),
+        scale.to_le_bytes().as_slice(),
+    ]
+    .concat();
+    let mut reply = vec![0u8; reply_len];
+    if call(196, &request, &mut reply)? != reply_len {
+        return Err(-3);
+    }
+    font_atlas_glyph_decode(&reply)
+}
+
+fn font_atlas_measure_decode(reply: &[u8]) -> std::result::Result<FontMeasure, i32> {
+    if reply.len() != 16 || u32_at(reply, 8) != 0 || u32_at(reply, 12) != 0 {
+        return Err(-3);
+    }
+    Ok(FontMeasure {
+        advance: u32_at(reply, 0),
+        glyph_count: u32_at(reply, 4),
+        reserved0: u32_at(reply, 8),
+        reserved1: u32_at(reply, 12),
+    })
+}
+
+/// Measure copied codepoints with optional signed kerning between neighbours.
+pub fn font_atlas_measure(
+    font: u64,
+    codepoints: &[u32],
+    flags: u32,
+) -> std::result::Result<FontMeasure, i32> {
+    if flags & !1 != 0 || codepoints.len() > 4096 {
+        return Err(-1);
+    }
+    let mut request = Vec::with_capacity(16 + codepoints.len() * 4);
+    request.extend_from_slice(&font.to_le_bytes());
+    request.extend_from_slice(&(codepoints.len() as u32).to_le_bytes());
+    request.extend_from_slice(&flags.to_le_bytes());
+    for codepoint in codepoints {
+        request.extend_from_slice(&codepoint.to_le_bytes());
+    }
+    let mut reply = [0u8; 16];
+    if call(197, &request, &mut reply)? != 16 {
+        return Err(-3);
+    }
+    font_atlas_measure_decode(&reply)
+}
+
+/// Release a copied font atlas. Release is not idempotent.
+pub fn font_atlas_release(font: u64) -> std::result::Result<(), i32> {
+    if call(198, &font.to_le_bytes(), &mut [])? != 0 {
+        return Err(-3);
+    }
+    Ok(())
+}
+
 // Shared by every test module that embeds this binding, including generated
 // bootstrap fixtures: they all contend for the same CLIENT slot.
 #[cfg(test)]
@@ -4668,5 +5593,894 @@ mod presentation_audio_raster_wire_tests {
             vec![12; 4]
         );
         disconnect();
+    }
+}
+
+#[cfg(test)]
+mod v2_callback_thp_font_wire_tests {
+    use super::*;
+
+    fn le_words(words: &[u32]) -> Vec<u8> {
+        words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    }
+
+    fn le_i16(samples: &[i16]) -> Vec<u8> {
+        samples
+            .iter()
+            .flat_map(|sample| (*sample as u16).to_le_bytes())
+            .collect()
+    }
+
+    fn callback_record(
+        kind: u32,
+        logical_id: u32,
+        seq: u64,
+        host_ns: u64,
+        field_or_sample: u64,
+        value0: u32,
+        value1: u32,
+    ) -> Vec<u8> {
+        [
+            kind.to_le_bytes().as_slice(),
+            logical_id.to_le_bytes().as_slice(),
+            seq.to_le_bytes().as_slice(),
+            host_ns.to_le_bytes().as_slice(),
+            field_or_sample.to_le_bytes().as_slice(),
+            value0.to_le_bytes().as_slice(),
+            value1.to_le_bytes().as_slice(),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn j3d_v2_helpers_use_exact_wire_layouts() {
+        let _exclusive = TEST_BINDING_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let state: Vec<u32> = (0..J3D_STATE_V2_WORDS as u32)
+            .map(|index| index.wrapping_mul(0x0102_0304))
+            .collect();
+        let words: [u32; J3D_STATE_V2_WORDS] = state.clone().try_into().unwrap();
+        let reply_state = state.clone();
+        let identity = [0x11u8; 32];
+        let material = 0x0102_0304_0506_0708u64;
+        let framebuffer = 0x1112_1314_1516_1718u64;
+        let depth_bits = 0.5f32.to_bits();
+        connect_local(move |operation, request, capacity| match operation {
+            177 => {
+                let mut expected = le_words(&[3u32, 2u32]);
+                expected.extend_from_slice(&le_words(&reply_state));
+                assert_eq!(request, expected);
+                assert_eq!(request.len(), 8 + J3D_STATE_V2_BYTES);
+                assert_eq!(capacity, 32);
+                Ok(identity.to_vec())
+            }
+            178 => {
+                assert_eq!(request, identity);
+                assert_eq!(capacity, 8);
+                Ok(material.to_le_bytes().to_vec())
+            }
+            179 => {
+                assert_eq!(request, material.to_le_bytes());
+                assert_eq!(capacity, (32 + J3D_STATE_V2_BYTES) as u32);
+                Ok([identity.as_slice(), le_words(&reply_state).as_slice()].concat())
+            }
+            180 => {
+                assert_eq!(request, material.to_le_bytes());
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            181 => {
+                assert_eq!(request, le_words(&[2u32, 3, 1]));
+                assert_eq!(capacity, 8);
+                Ok(framebuffer.to_le_bytes().to_vec())
+            }
+            182 => {
+                assert_eq!(
+                    request,
+                    [
+                        framebuffer.to_le_bytes().as_slice(),
+                        7u32.to_le_bytes().as_slice(),
+                        0x1020_3040u32.to_le_bytes().as_slice(),
+                        depth_bits.to_le_bytes().as_slice(),
+                        5u32.to_le_bytes().as_slice(),
+                    ]
+                    .concat()
+                );
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            184 => {
+                assert_eq!(request, material.to_le_bytes());
+                assert_eq!(capacity, 32);
+                Ok([0x44u8; 32].to_vec())
+            }
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert_eq!(j3d_material_identity_v2(3, &words).unwrap(), identity);
+        assert_eq!(j3d_material_create(&identity).unwrap(), material);
+        let recalled = j3d_material_recall(material).unwrap();
+        assert_eq!(recalled.identity, identity);
+        assert_eq!(recalled.state, state);
+        j3d_material_release(material).unwrap();
+        assert_eq!(j3d_framebuffer_create(2, 3, 1).unwrap(), framebuffer);
+        j3d_framebuffer_clear(framebuffer, 7, 0x1020_3040, 0.5, 5).unwrap();
+        assert_eq!(j3d_profile_v2(material).unwrap(), [0x44u8; 32]);
+        disconnect();
+    }
+
+    #[test]
+    fn j3d_raster_v2_helper_uses_exact_wire_layout_and_mask_order() {
+        let _exclusive = TEST_BINDING_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let material = 0x0102_0304_0506_0708u64;
+        let framebuffer = 0x1112_1314_1516_1718u64;
+        let vertex = J3DVertexV2 {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            w: 4.0,
+            u: 5.0,
+            v: 6.0,
+            lod: 7.0,
+            ndl: 8.0,
+            fog: 9.0,
+            color: 0x0a0b_0c0d,
+            nbt: 0x0e0f_1011,
+        };
+        let texture = J3DTextureV2 {
+            base: core::array::from_fn(|index| index as u8),
+            mip1: core::array::from_fn(|index| 16 + index as u8),
+            mip2: [33, 34, 35, 36],
+            tlut_format: 1,
+            tlut: vec![0xa5; 512],
+        };
+        let mut expected = [
+            material.to_le_bytes().as_slice(),
+            framebuffer.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+            7u32.to_le_bytes().as_slice(),
+        ]
+        .concat();
+        for current in [vertex; 3] {
+            expected.extend_from_slice(&le_words(&[
+                current.x.to_bits(),
+                current.y.to_bits(),
+                current.z.to_bits(),
+                current.w.to_bits(),
+                current.u.to_bits(),
+                current.v.to_bits(),
+                current.lod.to_bits(),
+                current.ndl.to_bits(),
+                current.fog.to_bits(),
+                current.color,
+                current.nbt,
+            ]));
+        }
+        expected.extend_from_slice(&texture.base);
+        expected.extend_from_slice(&texture.mip1);
+        expected.extend_from_slice(&texture.mip2);
+        expected.extend_from_slice(&texture.tlut_format.to_le_bytes());
+        expected.extend_from_slice(&512u32.to_le_bytes());
+        expected.extend_from_slice(&texture.tlut);
+        let reply = [
+            [1, 2, 3, 4].as_slice(),
+            [5, 6, 7, 8].as_slice(),
+            [9].as_slice(),
+        ]
+        .concat();
+        let expected_copy = expected.clone();
+        let reply_copy = reply.clone();
+        connect_local(move |operation, request, capacity| {
+            assert_eq!(operation, 183);
+            assert_eq!(request, expected_copy);
+            assert_eq!(capacity, 9);
+            Ok(reply_copy.clone())
+        })
+        .unwrap();
+        let decoded =
+            j3d_raster_v2(material, framebuffer, &[[vertex; 3]], &[texture], 7, 9).unwrap();
+        assert_eq!(decoded.rgba, vec![1, 2, 3, 4]);
+        assert_eq!(decoded.depth, vec![5, 6, 7, 8]);
+        assert_eq!(decoded.stencil, vec![9]);
+        disconnect();
+    }
+
+    #[test]
+    fn j3d_raster_v2_zero_mask_uses_empty_exact_reply() {
+        let _exclusive = TEST_BINDING_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        connect_local(|operation, request, capacity| {
+            assert_eq!(operation, 183);
+            assert_eq!(request.len(), 28);
+            assert_eq!(
+                request,
+                [
+                    5u64.to_le_bytes().as_slice(),
+                    6u64.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
+                ]
+                .concat()
+            );
+            assert_eq!(capacity, 0);
+            Ok(Vec::new())
+        })
+        .unwrap();
+        assert_eq!(
+            j3d_raster_v2(5, 6, &[], &[], 0, 0).unwrap(),
+            J3DRasterV2Reply::default()
+        );
+        disconnect();
+    }
+
+    #[test]
+    fn callback_helpers_use_exact_wire_layouts() {
+        let _exclusive = TEST_BINDING_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let first = callback_record(1, 11, 1, 100, 2, 3, 4);
+        let second = callback_record(4, 44, 2, 200, 5, 6, 7);
+        let drain = [first.clone(), second.clone()].concat();
+        let pcm = [
+            7u64.to_le_bytes().as_slice(),
+            48_000u32.to_le_bytes().as_slice(),
+            2u32.to_le_bytes().as_slice(),
+            2u32.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            le_i16(&[-1, 2, 3, 4]).as_slice(),
+        ]
+        .concat();
+        let pcm_copy = pcm.clone();
+        let drain_copy = drain.clone();
+        connect_local(move |operation, request, capacity| match operation {
+            185 => {
+                assert_eq!(request, le_words(&[4u32, 9]));
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            186 => {
+                assert!(request.is_empty());
+                assert_eq!(capacity, 16);
+                Ok(le_words(&[0x1eu32, 0x06, MAX_DAC_FRAMES, 1]))
+            }
+            187 => {
+                assert!(request.is_empty());
+                assert_eq!(capacity, 32);
+                Ok([
+                    4u64.to_le_bytes().as_slice(),
+                    1u32.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
+                    16683350u64.to_le_bytes().as_slice(),
+                    2u32.to_le_bytes().as_slice(),
+                    0u32.to_le_bytes().as_slice(),
+                ]
+                .concat())
+            }
+            188 => {
+                assert!(request.is_empty());
+                assert_eq!(capacity, 32);
+                Ok([
+                    48_000u32.to_le_bytes().as_slice(),
+                    32_028u32.to_le_bytes().as_slice(),
+                    2u32.to_le_bytes().as_slice(),
+                    1u32.to_le_bytes().as_slice(),
+                    99u64.to_le_bytes().as_slice(),
+                    198u64.to_le_bytes().as_slice(),
+                ]
+                .concat())
+            }
+            189 => {
+                assert_eq!(request, le_words(&[3u32, 120]));
+                assert_eq!(capacity, 120);
+                Ok(drain_copy.clone())
+            }
+            190 => {
+                assert_eq!(request, le_words(&[7u32, 2, 36]));
+                assert_eq!(capacity, 36);
+                Ok(pcm_copy.clone())
+            }
+            _ => unreachable!(),
+        })
+        .unwrap();
+        callback_register(4, 9).unwrap();
+        assert_eq!(
+            callback_capabilities().unwrap(),
+            CallbackCapabilities {
+                supported_mask: 0x1e,
+                active_mask: 0x06,
+                max_dac_frames: MAX_DAC_FRAMES,
+                flags: 1,
+            }
+        );
+        assert_eq!(
+            host_vi_state().unwrap(),
+            HostViState {
+                present_field: 4,
+                parity: 1,
+                standard: 0,
+                present_ns: 16683350,
+                source_flags: 2,
+                reserved: 0,
+            }
+        );
+        assert_eq!(
+            host_ai_state().unwrap(),
+            HostAiState {
+                output_rate_hz: 48_000,
+                dac_rate_hz: 32_028,
+                running_streams: 2,
+                flags: 1,
+                mixed_frames: 99,
+                consumed_samples: 198,
+            }
+        );
+        assert_eq!(
+            callback_drain(3, 120).unwrap(),
+            vec![
+                CallbackRecord {
+                    kind: 1,
+                    logical_id: 11,
+                    seq: 1,
+                    host_ns: 100,
+                    field_or_sample: 2,
+                    value0: 3,
+                    value1: 4,
+                },
+                CallbackRecord {
+                    kind: 4,
+                    logical_id: 44,
+                    seq: 2,
+                    host_ns: 200,
+                    field_or_sample: 5,
+                    value0: 6,
+                    value1: 7,
+                },
+            ]
+        );
+        assert_eq!(
+            callback_pcm_read(7, 2, 36).unwrap(),
+            PcmRead {
+                seq: 7,
+                sample_rate_hz: 48_000,
+                channels: 2,
+                frames: 2,
+                flags: 1,
+                samples: vec![-1, 2, 3, 4],
+            }
+        );
+        assert_eq!(drain.len(), 80);
+        disconnect();
+    }
+
+    #[test]
+    fn thp_helpers_use_exact_wire_layouts() {
+        let _exclusive = TEST_BINDING_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let grant = 0x1122_3344_5566_7788u64;
+        let stream = 0x99aa_bbcc_ddee_ff00u64;
+        let name = b"clip.thp";
+        let mut create = [
+            grant.to_le_bytes().as_slice(),
+            100u64.to_le_bytes().as_slice(),
+            4096u64.to_le_bytes().as_slice(),
+            512u32.to_le_bytes().as_slice(),
+            3u32.to_le_bytes().as_slice(),
+            (name.len() as u32).to_le_bytes().as_slice(),
+        ]
+        .concat();
+        create.extend_from_slice(name);
+        let chunk = [
+            11u64.to_le_bytes().as_slice(),
+            22u64.to_le_bytes().as_slice(),
+            8u32.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+            33u64.to_le_bytes().as_slice(),
+            44u64.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            [0xa1u8, 0xa2, 0xa3, 0xa4, 0xb1, 0xb2, 0xb3, 0xb4].as_slice(),
+        ]
+        .concat();
+        let status = [
+            stream.to_le_bytes().as_slice(),
+            4096u64.to_le_bytes().as_slice(),
+            512u64.to_le_bytes().as_slice(),
+            2u32.to_le_bytes().as_slice(),
+            6u32.to_le_bytes().as_slice(),
+            33u64.to_le_bytes().as_slice(),
+            44u64.to_le_bytes().as_slice(),
+        ]
+        .concat();
+        let create_copy = create.clone();
+        let chunk_copy = chunk.clone();
+        let status_copy = status.clone();
+        connect_local(move |operation, request, capacity| match operation {
+            191 => {
+                assert_eq!(request, create_copy);
+                assert_eq!(capacity, 8);
+                Ok(stream.to_le_bytes().to_vec())
+            }
+            192 => {
+                assert_eq!(
+                    request,
+                    [
+                        stream.to_le_bytes().as_slice(),
+                        8u32.to_le_bytes().as_slice(),
+                        52u32.to_le_bytes().as_slice(),
+                    ]
+                    .concat()
+                );
+                assert_eq!(request.len(), 16);
+                assert_eq!(capacity, 52);
+                Ok(chunk_copy.clone())
+            }
+            193 => {
+                assert_eq!(request, stream.to_le_bytes());
+                assert_eq!(capacity, 48);
+                Ok(status_copy.clone())
+            }
+            194 => {
+                assert_eq!(request, stream.to_le_bytes());
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert_eq!(
+            thp_read_stream_create(grant, 100, 4096, 512, 3, "clip.thp").unwrap(),
+            stream
+        );
+        assert_eq!(
+            thp_read_chunk(stream, 8, 52).unwrap(),
+            ThpChunk {
+                seq: 11,
+                offset: 22,
+                bytes: vec![0xa1, 0xa2, 0xa3, 0xa4, 0xb1, 0xb2, 0xb3, 0xb4],
+                flags: 1,
+                field: 33,
+                dac_sample: 44,
+            }
+        );
+        assert_eq!(
+            thp_read_status(stream).unwrap(),
+            ThpReadStatus {
+                stream,
+                total: 4096,
+                consumed: 512,
+                queued: 2,
+                flags: 6,
+                field: 33,
+                dac_sample: 44,
+            }
+        );
+        thp_read_release(stream).unwrap();
+        assert_eq!(chunk.len(), 52);
+        disconnect();
+    }
+
+    #[test]
+    fn font_helpers_use_exact_wire_layouts() {
+        let _exclusive = TEST_BINDING_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let font = 0x0123_4567_89ab_cdefu64;
+        let glyph = FontGlyphRecord {
+            codepoint: 65,
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            advance: 6,
+            bearing_x: -1,
+            bearing_y: 2,
+        };
+        let kern = FontKernRecord {
+            first: 65,
+            second: 66,
+            offset: -3,
+        };
+        let rgba = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let atlas = FontAtlas {
+            width: 2,
+            height: 1,
+            flags: 0,
+            reserved: 0,
+            rgba: &rgba,
+            glyphs: &[glyph],
+            kerns: &[kern],
+        };
+        let expected = [
+            2u32.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            rgba.as_slice(),
+            le_words(&[
+                glyph.codepoint,
+                glyph.x,
+                glyph.y,
+                glyph.w,
+                glyph.h,
+                glyph.advance,
+                glyph.bearing_x as u32,
+                glyph.bearing_y as u32,
+            ])
+            .as_slice(),
+            le_words(&[kern.first, kern.second, kern.offset as u32]).as_slice(),
+        ]
+        .concat();
+        let glyph_reply = [
+            1u32.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+            6u32.to_le_bytes().as_slice(),
+            (-2i32 as u32).to_le_bytes().as_slice(),
+            3u32.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            [9u8, 10, 11, 12].as_slice(),
+        ]
+        .concat();
+        let expected_copy = expected.clone();
+        let glyph_reply_copy = glyph_reply.clone();
+        connect_local(move |operation, request, capacity| match operation {
+            195 => {
+                assert_eq!(request, expected_copy);
+                assert_eq!(capacity, 8);
+                Ok(font.to_le_bytes().to_vec())
+            }
+            196 => {
+                assert_eq!(
+                    request,
+                    [
+                        font.to_le_bytes().as_slice(),
+                        65u32.to_le_bytes().as_slice(),
+                        2u32.to_le_bytes().as_slice(),
+                    ]
+                    .concat()
+                );
+                assert_eq!(capacity, 28);
+                Ok(glyph_reply_copy.clone())
+            }
+            197 => {
+                assert_eq!(
+                    request,
+                    [
+                        font.to_le_bytes().as_slice(),
+                        2u32.to_le_bytes().as_slice(),
+                        1u32.to_le_bytes().as_slice(),
+                        65u32.to_le_bytes().as_slice(),
+                        66u32.to_le_bytes().as_slice(),
+                    ]
+                    .concat()
+                );
+                assert_eq!(capacity, 16);
+                Ok(le_words(&[12u32, 2, 0, 0]))
+            }
+            198 => {
+                assert_eq!(request, font.to_le_bytes());
+                assert_eq!(capacity, 0);
+                Ok(Vec::new())
+            }
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert_eq!(font_atlas_create(&atlas).unwrap(), font);
+        assert_eq!(
+            font_atlas_glyph(font, 65, 2, 28).unwrap(),
+            FontAtlasGlyph {
+                width: 1,
+                height: 1,
+                advance: 6,
+                bearing_x: -2,
+                bearing_y: 3,
+                reserved: 0,
+                rgba: vec![9, 10, 11, 12],
+            }
+        );
+        assert_eq!(
+            font_atlas_measure(font, &[65, 66], 1).unwrap(),
+            FontMeasure {
+                advance: 12,
+                glyph_count: 2,
+                reserved0: 0,
+                reserved1: 0,
+            }
+        );
+        font_atlas_release(font).unwrap();
+        disconnect();
+    }
+
+    #[test]
+    fn j3d_v2_decode_helpers_reject_bad_reply_shapes() {
+        assert_eq!(j3d_material_recall_decode(&[0u8; 935]), Err(-3));
+        assert_eq!(j3d_raster_v2_reply_shape(0, 1), Err(-1));
+        assert_eq!(j3d_raster_v2_reply_shape(8, 0), Err(-1));
+        assert_eq!(j3d_raster_v2_reply_shape(1, 5), Err(-1));
+        assert_eq!(j3d_raster_v2_decode(&[0u8; 5], 1), Err(-1));
+    }
+
+    #[test]
+    fn callback_decode_helpers_reject_bad_replies() {
+        assert_eq!(callback_capabilities_decode(&[0u8; 15]), Err(-3));
+        assert_eq!(
+            callback_capabilities_decode(&le_words(&[0x1fu32, 0, MAX_DAC_FRAMES, 0])),
+            Err(-3)
+        );
+        assert_eq!(
+            callback_capabilities_decode(&le_words(&[0x1eu32, 0x20, MAX_DAC_FRAMES, 0])),
+            Err(-3)
+        );
+        assert_eq!(
+            callback_capabilities_decode(&le_words(&[0x1eu32, 0, 0, 0])),
+            Err(-3)
+        );
+        assert_eq!(
+            callback_capabilities_decode(&le_words(&[0x1eu32, 0, MAX_DAC_FRAMES, 2])),
+            Err(-3)
+        );
+        let mut vi = [
+            4u64.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            16_683_350u64.to_le_bytes().as_slice(),
+            2u32.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+        ]
+        .concat();
+        assert!(host_vi_state_decode(&vi).is_ok());
+        vi.truncate(31);
+        assert_eq!(host_vi_state_decode(&vi), Err(-3));
+        let vi_reserved = [
+            4u64.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            16_683_350u64.to_le_bytes().as_slice(),
+            2u32.to_le_bytes().as_slice(),
+            1u32.to_le_bytes().as_slice(),
+        ]
+        .concat();
+        assert_eq!(host_vi_state_decode(&vi_reserved), Err(-3));
+        assert_eq!(host_ai_state_decode(&[0u8; 31]), Err(-3));
+        assert_eq!(callback_drain_decode(&[0u8; 39]), Err(-3));
+        assert_eq!(
+            callback_record_decode(&callback_record(0, 1, 1, 1, 1, 1, 1)),
+            Err(-3)
+        );
+        assert_eq!(
+            callback_record_decode(&callback_record(1, 0, 1, 1, 1, 1, 1)),
+            Err(-3)
+        );
+        let pcm = [
+            7u64.to_le_bytes().as_slice(),
+            48_000u32.to_le_bytes().as_slice(),
+            2u32.to_le_bytes().as_slice(),
+            2u32.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            le_i16(&[1, 2, 3, 4]).as_slice(),
+        ]
+        .concat();
+        assert_eq!(callback_pcm_read_decode(&pcm[..27], 2), Err(-3));
+        assert_eq!(callback_pcm_read_decode(&pcm, 1), Err(-3));
+        let mut bad_rate = pcm.clone();
+        bad_rate[8..12].copy_from_slice(&7999u32.to_le_bytes());
+        assert_eq!(callback_pcm_read_decode(&bad_rate, 2), Err(-3));
+        let mut bad_channels = pcm.clone();
+        bad_channels[12..16].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(callback_pcm_read_decode(&bad_channels, 2), Err(-3));
+        let mut bad_reserved = pcm.clone();
+        bad_reserved[24..28].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(callback_pcm_read_decode(&bad_reserved, 2), Err(-3));
+        assert_eq!(callback_pcm_read_decode(&pcm[..pcm.len() - 2], 2), Err(-3));
+    }
+
+    #[test]
+    fn thp_decode_helpers_reject_bad_replies() {
+        assert_eq!(thp_chunk_decode(&[0u8; 43], 8), Err(-3));
+        let mut chunk = [
+            1u64.to_le_bytes().as_slice(),
+            2u64.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+            3u64.to_le_bytes().as_slice(),
+            4u64.to_le_bytes().as_slice(),
+            0u32.to_le_bytes().as_slice(),
+        ]
+        .concat();
+        assert_eq!(thp_chunk_decode(&chunk, 8), Err(-3));
+        chunk[16..20].copy_from_slice(&9u32.to_le_bytes());
+        assert_eq!(thp_chunk_decode(&chunk, 8), Err(-3));
+        chunk.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        chunk[16..20].copy_from_slice(&8u32.to_le_bytes());
+        chunk[40..44].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(thp_chunk_decode(&chunk, 8), Err(-3));
+        chunk[40..44].copy_from_slice(&0u32.to_le_bytes());
+        chunk[20..24].copy_from_slice(&8u32.to_le_bytes());
+        assert_eq!(thp_chunk_decode(&chunk, 8), Err(-3));
+        assert_eq!(thp_status_decode(&[0u8; 47], 9), Err(-3));
+        let mut status = [0u8; 48];
+        assert_eq!(thp_status_decode(&status, 9), Err(-3));
+        status[..8].copy_from_slice(&9u64.to_le_bytes());
+        status[28..32].copy_from_slice(&8u32.to_le_bytes());
+        assert_eq!(thp_status_decode(&status, 9), Err(-3));
+    }
+
+    #[test]
+    fn font_decode_helpers_reject_bad_replies_and_atlases() {
+        assert_eq!(font_atlas_glyph_decode(&[0u8; 23]), Err(-3));
+        let mut glyph = [0u8; 28];
+        glyph[20..24].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(font_atlas_glyph_decode(&glyph), Err(-3));
+        glyph[20..24].copy_from_slice(&0u32.to_le_bytes());
+        glyph[..4].copy_from_slice(&2u32.to_le_bytes());
+        glyph[4..8].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(font_atlas_glyph_decode(&glyph), Err(-3));
+        assert_eq!(font_atlas_measure_decode(&[0u8; 15]), Err(-3));
+        let mut measure = [0u8; 16];
+        measure[8..12].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(font_atlas_measure_decode(&measure), Err(-3));
+        let rgba = [0u8; 8];
+        let good = FontAtlas {
+            width: 2,
+            height: 1,
+            flags: 0,
+            reserved: 0,
+            rgba: &rgba,
+            glyphs: &[],
+            kerns: &[],
+        };
+        assert_eq!(font_atlas_create_request(&good).unwrap().len(), 32);
+        assert_eq!(
+            font_atlas_create_request(&FontAtlas { width: 0, ..good }),
+            Err(-1)
+        );
+        assert_eq!(
+            font_atlas_create_request(&FontAtlas {
+                rgba: &rgba[..7],
+                ..good
+            }),
+            Err(-1)
+        );
+        let duplicate = FontGlyphRecord {
+            codepoint: 65,
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            advance: 1,
+            bearing_x: 0,
+            bearing_y: 0,
+        };
+        assert_eq!(
+            font_atlas_create_request(&FontAtlas {
+                glyphs: &[duplicate, duplicate],
+                ..good
+            }),
+            Err(-1)
+        );
+        let overlapping = FontGlyphRecord {
+            codepoint: 66,
+            ..duplicate
+        };
+        assert_eq!(
+            font_atlas_create_request(&FontAtlas {
+                glyphs: &[duplicate, overlapping],
+                ..good
+            }),
+            Err(-1)
+        );
+        let kern = FontKernRecord {
+            first: 65,
+            second: 66,
+            offset: -1,
+        };
+        assert_eq!(
+            font_atlas_create_request(&FontAtlas {
+                kerns: &[kern, kern],
+                ..good
+            }),
+            Err(-1)
+        );
+    }
+
+    #[test]
+    fn v2_callback_thp_font_helpers_reject_local_validation_errors() {
+        assert!(j3d_framebuffer_create(0, 1, 0).is_err());
+        assert!(j3d_framebuffer_create(513, 1, 0).is_err());
+        assert!(j3d_framebuffer_create(1, 1, 3).is_err());
+        assert!(j3d_framebuffer_clear(1, 8, 0, 0.5, 0).is_err());
+        assert!(j3d_framebuffer_clear(1, 1, 0, f32::NAN, 0).is_err());
+        assert!(j3d_framebuffer_clear(1, 1, 0, 0.5, 256).is_err());
+        let vertex = J3DVertexV2 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 1.0,
+            u: 0.0,
+            v: 0.0,
+            lod: 0.0,
+            ndl: 0.0,
+            fog: 0.0,
+            color: 0,
+            nbt: 0,
+        };
+        let texture = J3DTextureV2 {
+            base: [0; 64],
+            mip1: [0; 16],
+            mip2: [0; 4],
+            tlut_format: 0,
+            tlut: vec![],
+        };
+        assert_eq!(j3d_raster_v2(1, 2, &[], &[], 0, 5), Err(-1));
+        assert_eq!(
+            j3d_raster_v2(1, 2, &[[J3DVertexV2 { w: 0.0, ..vertex }; 3]], &[], 0, 0),
+            Err(-1)
+        );
+        assert_eq!(
+            j3d_raster_v2(
+                1,
+                2,
+                &[[J3DVertexV2 {
+                    x: f32::NAN,
+                    ..vertex
+                }; 3]],
+                &[],
+                0,
+                0
+            ),
+            Err(-1)
+        );
+        assert_eq!(
+            j3d_raster_v2(
+                1,
+                2,
+                &[],
+                &[J3DTextureV2 {
+                    tlut: vec![0; 512],
+                    ..texture.clone()
+                }],
+                0,
+                0
+            ),
+            Err(-1)
+        );
+        assert_eq!(j3d_raster_v2(1, 2, &[[vertex; 3]; 513], &[], 0, 0), Err(-1));
+        assert_eq!(j3d_raster_v2(1, 2, &[], &vec![texture; 9], 0, 0), Err(-1));
+        assert_eq!(callback_register(0, 1), Err(-1));
+        assert_eq!(callback_register(5, 1), Err(-1));
+        assert_eq!(callback_register(1, 0), Err(-1));
+        assert_eq!(callback_drain(0, 40), Err(-1));
+        assert_eq!(callback_drain(1, 39), Err(-1));
+        assert_eq!(callback_drain(1, (MAX + 1) as u32), Err(-1));
+        assert_eq!(callback_pcm_read(1, 0, 36), Err(-1));
+        assert_eq!(callback_pcm_read(1, 561, 2268), Err(-1));
+        assert_eq!(callback_pcm_read(1, 2, 35), Err(-1));
+        assert_eq!(thp_read_stream_create(1, 0, 1, 0, 2, "a"), Err(-1));
+        assert_eq!(thp_read_stream_create(1, 0, 1, 65_537, 2, "a"), Err(-1));
+        assert_eq!(thp_read_stream_create(1, 0, 1, 512, 1, "a"), Err(-1));
+        assert_eq!(thp_read_stream_create(1, 0, 0, 512, 2, "a"), Err(-1));
+        assert_eq!(
+            thp_read_stream_create(1, 0, 67_108_865, 512, 2, "a"),
+            Err(-1)
+        );
+        assert_eq!(thp_read_stream_create(1, u64::MAX, 2, 512, 2, "a"), Err(-1));
+        assert_eq!(thp_read_stream_create(1, 0, 1, 512, 2, ""), Err(-1));
+        assert_eq!(thp_read_stream_create(1, 0, 1, 512, 2, "bad/name"), Err(-1));
+        assert_eq!(thp_read_chunk(1, 0, 44), Err(-1));
+        assert_eq!(thp_read_chunk(1, 65_537, 65_581), Err(-1));
+        assert_eq!(thp_read_chunk(1, 8, 51), Err(-1));
+        assert_eq!(font_atlas_glyph(1, 65, 5, 28), Err(-1));
+        assert_eq!(font_atlas_glyph(1, 65, 2, 23), Err(-1));
+        assert_eq!(font_atlas_measure(1, &[], 2), Err(-1));
+        assert_eq!(font_atlas_measure(1, &[0; 4097], 0), Err(-1));
     }
 }

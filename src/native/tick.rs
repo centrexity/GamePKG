@@ -453,6 +453,7 @@ mod linux_tests {
             cpu: "portable".into(),
             toolchain: "00".repeat(32),
             arguments: Vec::new(),
+            optimized_arguments: Vec::new(),
             runtime: "11".repeat(32),
             shader_preparation: Vec::new(),
             binary: crate::verify::digest(binary),
@@ -466,6 +467,10 @@ mod linux_tests {
             raw_objects: vec![ObjectHash {
                 name: "game-0000.o".into(),
                 sha256: "ef".repeat(32),
+            }],
+            optimized_objects: vec![ObjectHash {
+                name: "game-0000.o".into(),
+                sha256: "ab".repeat(32),
             }],
             object_normalization: Default::default(),
         }
@@ -671,15 +676,22 @@ mod linux_tests {
             );
         }
 
-        // A receipt that predates the attestation field must not deserialize.
-        let mut old: serde_json::Value = serde_json::from_slice(&original).unwrap();
-        old.as_object_mut().unwrap().remove("source");
-        let old_json = serde_json::to_vec(&old).unwrap();
-        write_signed_receipt(root, &receipt_path, &old_json);
-        let error = verified_executable(root, &manifest, &identity, None)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("rebuild from verified source"), "{error}");
+        // Receipts predating the source attestation or the optimized pass must
+        // not deserialize.
+        let original_json: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        for field in ["source", "optimized_arguments", "optimized_objects"] {
+            let mut old = original_json.clone();
+            old.as_object_mut().unwrap().remove(field);
+            let old_json = serde_json::to_vec(&old).unwrap();
+            write_signed_receipt(root, &receipt_path, &old_json);
+            let error = verified_executable(root, &manifest, &identity, None)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("rebuild from verified source"),
+                "{field}: {error}"
+            );
+        }
 
         // A modified receipt must fail its signature check.
         write_signed_receipt(root, &receipt_path, &original);

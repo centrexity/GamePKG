@@ -3,6 +3,16 @@
 _Static_assert(sizeof(uint64_t)==8,"64-bit IDs");
 _Static_assert(sizeof(uint32_t)==4,"32-bit wire fields");
 _Static_assert(GAMEPKG_SIMD_ABI==2u,"SIMD helper ABI");
+_Static_assert(GAMEPKG_PORT_J3D_MATERIAL_IDENTITY_V2==177u,"op 177");
+_Static_assert(GAMEPKG_PORT_FONT_ATLAS_RELEASE==198u,"op 198");
+_Static_assert(GAMEPKG_PORT_J3D_STATE_V2_BYTES==904u,"v2 state bytes");
+_Static_assert(GAMEPKG_PORT_J3D_VERTEX_V2_BYTES==44u,"v2 vertex bytes");
+_Static_assert(GAMEPKG_PORT_CALLBACK_EVENT_BYTES==40u,"callback record bytes");
+_Static_assert(GAMEPKG_PORT_PCM_HEADER_BYTES==28u,"PCM header bytes");
+_Static_assert(GAMEPKG_PORT_THP_CHUNK_HEADER_BYTES==44u,"THP chunk header bytes");
+_Static_assert(GAMEPKG_PORT_THP_STATUS_BYTES==48u,"THP status bytes");
+_Static_assert(GAMEPKG_PORT_FONT_GLYPH_RECORD_BYTES==32u,"font glyph record bytes");
+_Static_assert(GAMEPKG_PORT_FONT_KERN_RECORD_BYTES==12u,"font kern record bytes");
 #define CHECK(x) do { if (!(x)) return __LINE__; } while(0)
 int port_client_probe(uint64_t rom) {
     uint8_t reply[64]={0},request[32]={0};
@@ -120,5 +130,60 @@ int port_client_probe(uint64_t rom) {
     CHECK(gamepkg_port_call(GAMEPKG_PORT_AUDIO_STREAM_RELEASE,request,8,0,0)==0);
     CHECK(gamepkg_port_call(0xffffffffu,0,0,0,0)==GAMEPKG_PORT_UNSUPPORTED);
     CHECK(gamepkg_port_call(GAMEPKG_PORT_VERSION,0,1,reply,4)==GAMEPKG_PORT_INVALID);
+    /* Generated 177-198 surface: exact request builders and local status
+     * guards. The host arms for these operations are wired separately, so this
+     * fixture checks only facts it owns and never assumes a service reply. */
+    {
+        uint8_t raster[676],glyph[32],kern[12],name[4];
+        uint8_t base[64],mip1[16],mip2[4],tlut[512];
+        uint64_t material=0,framebuffer=0,stream=0,font=0;
+        uint32_t i,supported=0,active=0,max_frames=0,flags=0,advance=0,glyph_count=0;
+        for (i=0;i<64u;++i) base[i]=(uint8_t)i;
+        for (i=0;i<16u;++i) mip1[i]=(uint8_t)(16u+i);
+        for (i=0;i<4u;++i) mip2[i]=(uint8_t)(32u+i);
+        for (i=0;i<512u;++i) tlut[i]=(uint8_t)(i^0xa5u);
+        CHECK(gamepkg_j3d_raster_v2_header(raster,0x1122u,0x3344u,2u,1u,7u)==28);
+        CHECK(gamepkg_port_get_u32(raster)==0x1122u && gamepkg_port_get_u32(raster+4)==0u);
+        CHECK(gamepkg_port_get_u64(raster+8)==0x3344u);
+        CHECK(gamepkg_port_get_u32(raster+16)==2u && gamepkg_port_get_u32(raster+20)==1u);
+        CHECK(gamepkg_port_get_u32(raster+24)==7u);
+        CHECK(gamepkg_j3d_raster_v2_vertex(raster+28,1u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u)==44);
+        CHECK(gamepkg_port_get_u32(raster+28)==1u && gamepkg_port_get_u32(raster+64)==10u);
+        CHECK(gamepkg_port_get_u32(raster+68)==11u);
+        CHECK(gamepkg_j3d_raster_v2_texture(raster+72,base,mip1,mip2,1u,tlut,512u)==600);
+        CHECK(raster[72]==0u && raster[135]==63u && raster[136]==16u && raster[151]==31u);
+        CHECK(raster[152]==32u && raster[155]==35u);
+        CHECK(gamepkg_port_get_u32(raster+156)==1u && gamepkg_port_get_u32(raster+160)==512u);
+        CHECK(raster[164]==0xa5u && raster[675]==0x5au);
+        CHECK(gamepkg_j3d_raster_v2(NULL,28,NULL,0,1,1)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_j3d_raster_v2(raster,600,NULL,0,8,1)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_j3d_framebuffer_create(0u,1u,0u,&framebuffer)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_j3d_framebuffer_clear(1u,8u,0u,0u,0u)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_callback_register(0u,1u)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_callback_register(5u,1u)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_callback_register(1u,0u)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_callback_capabilities(NULL,&active,&max_frames,&flags)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_host_vi_state(NULL,&active,&flags,&material,&active)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_callback_drain(0u,reply,GAMEPKG_PORT_CALLBACK_EVENT_BYTES)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_callback_drain(1u,reply,39u)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_callback_pcm_read(1u,561u,reply,2268u)==GAMEPKG_PORT_INVALID);
+        name[0]='c';name[1]='l';name[2]='i';name[3]='p';
+        CHECK(gamepkg_thp_read_stream_create(1u,0u,1u,0u,2u,name,4u,&stream)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_thp_read_stream_create(1u,0u,1u,512u,2u,name,0u,&stream)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_thp_read_chunk(1u,0u,reply,GAMEPKG_PORT_THP_CHUNK_HEADER_BYTES)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_thp_read_status(0u,reply)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_thp_read_release(0u)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_font_glyph_record(glyph,65u,0u,0u,1u,1u,6u,-1,2)==32);
+        CHECK(gamepkg_port_get_u32(glyph)==65u && gamepkg_port_get_u32(glyph+20)==6u);
+        CHECK(gamepkg_port_get_u32(glyph+24)==0xffffffffu && gamepkg_port_get_u32(glyph+28)==2u);
+        CHECK(gamepkg_font_kern_record(kern,65u,66u,-3)==12);
+        CHECK(gamepkg_port_get_u32(kern)==65u && gamepkg_port_get_u32(kern+4)==66u);
+        CHECK(gamepkg_port_get_u32(kern+8)==0xfffffffdu);
+        CHECK(gamepkg_font_atlas_glyph(0u,65u,5u,reply,28u)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_font_atlas_measure(0u,NULL,1u,2u,&advance,&glyph_count)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_font_atlas_release(0u)==GAMEPKG_PORT_INVALID);
+        CHECK(material==0u && framebuffer==0u && stream==0u && font==0u);
+        CHECK(supported==0u && max_frames==0u && flags==0u && advance==0u && glyph_count==0u);
+    }
     return 0;
 }

@@ -634,12 +634,75 @@ pub(super) fn dispatch<B: Backend>(
             }
             host.backend.capture(op, bytes, cap)
         }
-        100..=129 | 135 | 156 | 157 | 175 | 176 => {
+        100..=129 | 135 | 156 | 157 | 175..=184 => {
             if host.window.closed {
                 return Err(Error::Denied);
             }
             host.backend.graphics(op, bytes, cap)
         }
+        185..=190 => match op {
+            OP_CALLBACK_REGISTER => {
+                let mut r = Request(bytes);
+                let kind = r.u32()?;
+                let logical_id = r.u32()?;
+                r.end()?;
+                host.register_callback(kind, logical_id).map(|_| Vec::new())
+            }
+            OP_CALLBACK_CAPABILITIES => {
+                r.end()?;
+                room(cap, 16)?;
+                Ok(host.callback_capabilities().to_vec())
+            }
+            OP_HOST_VI_STATE => {
+                r.end()?;
+                room(cap, 32)?;
+                Ok(host.host_vi_state().to_vec())
+            }
+            OP_HOST_AI_STATE => {
+                r.end()?;
+                room(cap, 32)?;
+                Ok(host.host_ai_state().to_vec())
+            }
+            OP_CALLBACK_DRAIN => {
+                let mut r = Request(bytes);
+                let max_records = r.u32()?;
+                let capacity = r.u32()?;
+                r.end()?;
+                if capacity as usize != cap {
+                    return Err(Error::Invalid);
+                }
+                host.callback_drain(max_records, cap)
+            }
+            OP_CALLBACK_PCM_READ => {
+                let mut r = Request(bytes);
+                let seq = r.u32()?;
+                let max_frames = r.u32()?;
+                let capacity = r.u32()?;
+                r.end()?;
+                if capacity as usize != cap {
+                    return Err(Error::Invalid);
+                }
+                host.callback_pcm_read(seq, max_frames, cap)
+            }
+            _ => Err(Error::Unsupported),
+        },
+        191..=194 => {
+            if host.window.closed {
+                return Err(Error::Denied);
+            }
+            let (field, dac_sample) = host.thp_timing();
+            match op {
+                191 => host.thp_streams.create(bytes, cap),
+                192 => host.thp_streams.chunk(bytes, cap, field, dac_sample),
+                193 => host.thp_streams.status(bytes, cap, field, dac_sample),
+                194 => host.thp_streams.release(bytes, cap),
+                _ => Err(Error::Unsupported),
+            }
+        }
+        195 => host.font_atlases.create(bytes, cap),
+        196 => host.font_atlases.glyph(bytes, cap),
+        197 => host.font_atlases.measure(bytes, cap),
+        198 => host.font_atlases.release(bytes, cap),
         _ => Err(Error::Unsupported),
     }
 }

@@ -169,9 +169,14 @@ verifies a private snapshot, and builds offline with the bundled registry
 sources. A cache keyed by the pinned bundle keeps the extracted source at a
 stable path. Repeat builds compare the cached files byte-for-byte against the
 verified archive under a build lock and reject extra files or links. Cargo
-outputs are scoped by toolchain and target. The compatibility layer uses
-release optimization with LTO disabled. Game objects retain their own
-optimization and audit stage. The source hash contributes to the runtime receipt. A
+outputs are scoped by toolchain and target. Maintainer CLI/GUI release builds use
+fat LTO with one codegen unit. The native-service profile used for the trusted
+compatibility layer keeps LTO disabled because it links audited guest objects.
+Guest source is compiled in two passes: pass 1 seals individually audited
+objects with LTO off; only after that audit does pass 2 recompile the identical
+source with LTO, and its rehashed objects are the only guest inputs linked. The
+final executable is audited before its receipt is created. The source hash
+contributes to the runtime receipt. A
 checkout build without a bundle pin uses its own sources. Qualification on
 the actual desktop, the port's reviewed postprocessing and title integration
 remain required for production.
@@ -187,9 +192,10 @@ packaging carries this matching bundle with the app.
 The Linux in-process launcher verifies the executable receipt, copies the
 verified binary into a private launch directory and enters a systemd memory
 scope using the signed hard limit and no swap. Before launch it requires
-receipt format 2 with a signed `source` attestation matching the installed
+receipt format 3 with a signed `source` attestation matching the installed
 package digest, tree and source-kit identities, scanner policy, SDK, compiler
-and target identities. Older receipts without that attestation fail closed.
+and target identities, plus the optimized pass arguments and object hashes.
+Older receipts without the attestation or the optimized-pass evidence fail closed.
 The launcher does not rescan guest source at launch. Bubblewrap mounts the required
 system libraries, selected local display socket and platform devices. It uses
 private user, PID, IPC and UTS namespaces and a private network namespace when
@@ -774,6 +780,28 @@ the connection before allocation.
 | 164 presentation clear | empty | empty; does not rewind the clock |
 | 175 J3D/GX raster | 32-byte identity, width/height/triangle/texture/clear u32, 40-byte vertices, 84-byte textures | RGBA8 pixels, at most 512x512 |
 | 176 J3D/GX profile | 32-byte identity | deterministic 32-byte compiler profile |
+| 177 J3D/GX v2 material identity | template u32, version u32 (2), 226 canonical state words | stable 32-byte identity |
+| 178 J3D/GX v2 material create | 32-byte v2 identity | material ID u64 |
+| 179 J3D/GX v2 material recall | material ID u64 | 32-byte identity and 904 canonical state bytes |
+| 180 J3D/GX v2 material release | material ID u64 | empty |
+| 181 J3D/GX v2 framebuffer create | width/height/format u32 | framebuffer ID u64 |
+| 182 J3D/GX v2 framebuffer clear | framebuffer u64, flags/rgba/depth-bits/stencil u32 | empty |
+| 183 J3D/GX v2 raster | material/framebuffer u64, counts/reply-mask u32, v2 vertices/textures | RGBA, depth and stencil planes selected by mask |
+| 184 J3D/GX v2 profile | material ID u64 | deterministic 32-byte v2 profile |
+| 185 logical callback register | kind/logical ID u32 | empty; host-invoked IDs only |
+| 186 callback capabilities | empty | supported/active masks, max DAC frames, reserved; 16 bytes |
+| 187 host VI state | empty | field/parity/standard/present-ns/flags; 32 bytes |
+| 188 host AI state | empty | output/DAC rate, running streams, flags, mix/sample counters; 32 bytes |
+| 189 callback drain | max-records/capacity u32 | repeated 40-byte callback records |
+| 190 callback PCM read | sequence/max-frames/capacity u32 | 28-byte header then stereo PCM16LE frames |
+| 191 THP read stream create | grant/start/length u64, chunk/slots/name-length u32, name | stream ID u64 |
+| 192 THP read chunk | stream u64, max-bytes/capacity u32 | 44-byte header then copied chunk bytes |
+| 193 THP read status | stream u64 | stream/total/consumed/queued/flags/VI/DAC status; 48 bytes |
+| 194 THP read release | stream u64 | empty; stops and joins the host read worker |
+| 195 font atlas create | 24-byte header, RGBA8 atlas, 32-byte glyph records, 12-byte kern records | font ID u64 |
+| 196 font atlas glyph | font u64, codepoint/scale u32 | 24-byte metrics header then scaled RGBA8 pixels |
+| 197 font atlas measure | font u64, count/flags u32, codepoints | 16-byte advance/glyph-count result |
+| 198 font atlas release | font u64 | empty |
 
 Window commands: 0 fullscreen bool u32; 1 cursor visible bool u32; 2 cursor locked
 bool u32; 3 resize physical width/height u32; 4 close (no argument).
@@ -794,7 +822,11 @@ player, then resolves the player to its claimed shared device. Operation 58
 publishes the fixed period of a reviewed VI standard; the host never derives it
 from a wall clock or the physical display. Operation 75 rasterizes a bounded
 GamePKG-owned bitmap glyph; the game has no font file, platform font API, or
-font crate dependency.
+font crate dependency. Operations 195-198 install a guest-supplied, host-copied
+glyph atlas with bearings, advances and kerning pairs for exact menu/HUD text.
+Font 0 remains the original bounded bitmap fallback; atlas IDs are opaque and
+never reused. The host validates atlas bounds, duplicate records, overlapping
+rectangles and every reply capacity before returning copied pixels.
 
 Each draw is image ID u64, x/y/width/height f32 in physical pixels, filter u32
 (0 nearest/1 linear), shader index u32 (`0xffffffff` for ordinary image).
@@ -953,11 +985,40 @@ fail `Invalid`; a short reply buffer also fails `Invalid`. The renderer is
 host-owned and deterministic; it never interprets game code or accepts a shader,
 pointer, native handle or runtime dispatch decision.
 
+Operations 177-184 add the v2 J3D/GX fidelity surface without renumbering the v1
+ops. A v2 state is exactly 226 LE words: the 48 v1 words, then depth/stencil,
+separate RGB/alpha GX blend with dst-alpha update, eight texture records with
+matrices/wrap/filter/TLUT controls, and eight multi-light records. Disabled
+features require canonical zero scratch, and the state identity/profile digest
+all 904 canonical bytes under the `GamePKG J3D/GX state v2|` and
+`GamePKG J3D/GX profile v2|` domains. Op 177 returns an identity; op 178 installs
+it as a stable material ID, op 179 recalls its exact bytes, and op 180 releases
+it without ever reusing IDs. Up to 4096 material slots and 64 bounded software
+framebuffers count against the normal resource budget.
+
+Op 183 takes a material, a framebuffer, triangle/texture counts and a reply mask.
+Each vertex carries `x,y,z,w,u,v,lod,ndl,fog,color,nbt` as eleven finite LE
+words with positive `w`. Perspective-correct interpolation uses reciprocal-`w`
+barycentric weights and depth `1/sum`; v1 affine behavior is retained only when
+the state leaves the perspective bit clear. The host applies depth compare/write,
+stencil compare/operations, separate RGB/alpha GX blend factors and operations,
+texture matrices, clamp/repeat/mirror wrap, nearest/bilinear min/mag/mip filters,
+TLUT decoding and multiple bounded lights, then alpha compare, TEV, fog and
+cull-all. Reply planes are concatenated RGBA8, f32 depth, then u8 stencil in mask
+order. Unknown IDs fail `Denied`; malformed data and short capacities fail
+`Invalid` before the framebuffer changes.
+
 Operations 158/159 provide the THP presentation half of a port. The frame plan
 uses the same VI period as operation 58, checks the absolute field deadline, and
-reports the number of complete 560-sample DAC callbacks in that field. A port
-overlaps read and decode with its own verified bounded tasks, then submits the
-decoded planes through operation 159. Conversion uses the exact integer form of
+reports the number of complete 560-sample DAC callbacks in that field.
+Operations 191-194 replace the unverified port-owned read path with a bounded
+host-owned read-ahead worker: the game grants an asset/ROM range and receives
+copied, numbered chunks while it decodes earlier chunks itself. Chunks are
+2..=4 slots of at most 64 KiB, total length is at most 64 MiB, and status/reply
+headers carry host-derived VI field and DAC sample values. A full or empty queue
+returns `Busy` without consuming a chunk; release stops and joins the worker.
+Decode remains guest-side; operation 159 still owns only the reviewed YUV420 to
+RGBA8 conversion. Conversion uses the exact integer form of
 the reviewed four-stage GX/TEV combine path (255 scales to 256, additions add
 128 before the shift, subtractions add 127, and luma stages clamp), with linear
 4:2:0 chroma sampled in two-pixel blocks. It writes opaque RGBA8 pixels; the
@@ -989,6 +1050,23 @@ events may be pending; overflow fails `Busy` without dropping already emitted
 records. A port drains these copied records and dispatches its own audited local
 tasks; GamePKG never invokes a game pointer, OS callback, interrupt or raised
 priority level.
+
+Operations 185-190 add the real-timing equivalent without exposing a pointer. Op
+185 registers a logical callback ID for kind 1 VI retrace, 2 DAC mix, 3 AI/DSP
+mix or 4 subframe; host timing sites enqueue 40-byte records containing kind,
+logical ID, sequence, host ns, field/sample, and two value words. Op 186 reports
+supported/active masks and the maximum PCM frames per record. Ops 187/188 are
+host-derived VI and AI snapshots: the VI record carries the actually presented
+field/parity, reviewed standard, host monotonic present ns and source flags; the
+AI record carries output and DAC rates, running stream count, play flags, mixed
+frames and consumed samples. Op 189 drains records only after the host timing
+site has committed a complete batch, preserving retrace-before-DAC ordering at
+equal logical time and reporting overflow without partial advancement. Op 190
+reads a bounded stereo PCM16LE snapshot for a callback sequence with a 28-byte
+header; expired or unknown sequences fail `Denied`. Playback-time gain applies to
+held PCM at the real audio output point. All dispatch IDs are validated by
+GamePKG-owned code; no guest function pointer, thread, handle or arbitrary
+preemptive call is possible.
 
 Operation 165 is an explicit exact-frame rumble cancel. It takes player u32 and
 a nonzero, strictly increasing frame u64 and returns empty. It stops the active
@@ -1049,8 +1127,10 @@ hashes and exact staged object hashes/names. `objects()` rechecks the private
 inputs immediately before trusted linking. The compiler workers must have
 exited and cannot receive this stage as a writable mount. Permission bits alone
 are not process isolation. The caller must also pin compiler configuration and
-toolchain dependencies, prohibit post-audit LTO/additional game archives and
-bind this receipt to the final executable's integrity receipt. These helpers
+toolchain dependencies, prohibit additional game archives and post-link LTO,
+and perform any LTO only in a reviewed identical-source pass 2 before linking.
+The final executable must pass the linked-binary audit before this receipt is
+bound to its integrity receipt. These helpers
 are **not** a working Port builder, do not consume a new canonical engine
 snapshot automatically and do not enable a profile. A receipt's presence alone
 never grants executable admission.
@@ -1080,13 +1160,17 @@ Each port task must migrate all game code, remove its direct service calls and
 use the audited transport before its host admission can be enabled. This needs
 an app-side reviewed builder and regression tests; adding a manifest flag or
 renaming an engine to a host is insufficient. Compile game units separately
-from the trusted runtime, finish game-only optimization before audit, and emit
-ordinary relocatable objects (`embed-bitcode=no`). Audit rejects archives,
+from the trusted runtime. Pass 1 emits ordinary relocatable objects with
+`lto=off` and `embed-bitcode=no` and audits every one; it rejects archives,
 executables, shared libraries, LTO payloads, startup constructors, linker library
-directives, protected external definitions and incomplete tool output. Do not
-link additional game libraries or run LTO after that audit. Hash the exact
-audited inputs into the build receipt. The private object stage must no longer
-be writable by a compiler/game worker before it is linked.
+directives, protected external definitions and incomplete tool output. Only
+after that audit succeeds may pass 2 recompile the same source with `lto=fat`,
+`embed-bitcode=yes` and `codegen-units=1`, authorized solely by the completed
+audit. Hash both the audited pass-1 objects and the linked pass-2 objects into
+receipt format 3. Do not link additional game libraries or run LTO after the
+link; audit the final executable for surviving bitcode sections and forbidden
+platform imports. The private object stages must no longer be writable by a
+compiler/game worker before linking.
 
 Maintainer checks (no Python or extra library required by players):
 
@@ -1131,11 +1215,14 @@ package-controlled recipe or exemption. `CheckedSources::verify` authenticates
 and scans the complete package before generated bindings enter its source.
 The compiler produces independently optimized game objects from the checked Rust modules;
 there is no Cargo invocation, game library, C bridge or build hook. A private
-`AuditedStage` copies and collectively audits all finished game objects. Only
-those sealed bytes are linked to separately compiled trusted client/bootstrap,
-local runtime and lockdown. Both stages use `lto=off`, `embed-bitcode=no`,
-`panic=abort` and an explicit target; native optimization uses
-opt-level 3 and the native CPU only for a matching host/target. Bounds traps and
+`AuditedStage` copies and collectively audits all pass-1 objects. Pass 2 then
+recompiles the same source with `lto=fat`, `embed-bitcode=yes` and
+`codegen-units=1`; only those rehashed pass-2 objects are linked to separately
+compiled trusted client/bootstrap, local runtime and lockdown. Both passes use
+`panic=abort`, an explicit target and the same opt-level/target-cpu policy;
+pass 1 keeps `lto=off` and `embed-bitcode=no`. Native optimization uses
+opt-level 3 and the native CPU only for a matching host/target. A final
+linked-binary audit runs before the receipt is created. Bounds traps and
 allocation imports use an exact closed compiler-runtime vocabulary, never a
 Rust namespace exemption. Their definitions remain reserved.
 The i686 COFF audit accepts the MinGW stack probe alias `__alloca` only as
@@ -2036,10 +2123,12 @@ confinement or gameplay qualification.
 
 The Linux shared-service builder now supplies one private jobserver lane to
 rustc. This limits concurrent optimizer work, rather than reducing optimization
-or raising the compiler memory/deadline limits. Codegen partitions remain
+or raising the compiler memory/deadline limits. Pass-1 codegen partitions remain
 separately optimized with LTO/embedded bitcode off, and **every** resulting object
-still passes import auditing before trusted transport/runtime linking. Source
-and dependency admission still precedes all host binding injection. There is no
+still passes import auditing. The identical-source pass 2 uses one LTO unit, and
+its rehashed objects are audited again as part of the final linked binary before
+trusted transport/runtime admission. Source and dependency admission still
+precedes all host binding injection. There is no
 new game operation, creator flag, Cargo dependency or profile exemption.
 
 The host creates a unique 0700 directory and a 0600 FIFO, keeps it open read/write
@@ -2154,8 +2243,9 @@ One reproduced cleanup bug combined full sync quota with a stale abort CAS:
 allocating a new event for retry stranded counted ownership. IQL abort/cleanup,
 worker stack release/close and IRQ active/pending/close now retry bounded existing
 records without allocating events. Generic event availability after cancellation
-was not the issue. SDK sync/record/task limits, compiler budgets, no-post-audit
-LTO, source/dependency/import checks and process confinement remain unchanged.
+was not the issue. SDK sync/record/task limits, compiler budgets, the two-pass
+audit/optimization order, final binary audit, source/dependency/import checks
+and process confinement remain unchanged.
 Long-wait diagnostics explicitly preserve original signed32 native platform/Windows LONG
 conversion across targets, avoiding Linux64's narrowing of wider-long comparisons;
 this adds no gameplay duration limit or arbitrary wait rejection.

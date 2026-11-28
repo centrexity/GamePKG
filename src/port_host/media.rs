@@ -1,4 +1,7 @@
-use super::Result;
+use super::{
+    callbacks::{AiSnapshot, CallbackSink, ViSnapshot},
+    Result,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +51,19 @@ pub trait Backend {
     }
     fn revoke_capture(&mut self) {}
     fn audio_streams(&self) -> Option<super::audio_streams::Mixer> {
+        None
+    }
+    /// Shared host queue for real present/audio timing sites. Default test
+    /// backends have none, so all callback state is safely empty.
+    fn callback_sink(&self) -> Option<CallbackSink> {
+        None
+    }
+    /// Numeric facts from the actual presented frame path.
+    fn host_vi_state(&self) -> Option<ViSnapshot> {
+        None
+    }
+    /// Numeric facts from the actual audio output callback.
+    fn host_ai_state(&self) -> Option<AiSnapshot> {
         None
     }
     /// Audited host GPU service; the default cannot accept native 3D commands.

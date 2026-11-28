@@ -89,6 +89,7 @@ struct PortPlayback {
 }
 impl PortPlayback {
     fn frame(&mut self, rate: u32) -> [f32; 6] {
+        self.mixer.set_device_rate(rate);
         while self.phase >= 1.0 {
             self.current = self.mixer.frame();
             self.phase -= 1.0;

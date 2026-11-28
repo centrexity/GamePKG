@@ -220,7 +220,9 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
     } else {
         String::new()
     };
-    for object in audited.objects()? {
+    // Only the pass-2 objects may reach the trusted linker. Their identity is
+    // authorized by the completed pass-1 audit and rehashed immediately below.
+    for object in game.optimized_objects()? {
         command
             .arg("-C")
             .arg(format!("link-arg={}", link_path(&object)?.display()));

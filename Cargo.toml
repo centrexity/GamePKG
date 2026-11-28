@@ -1,6 +1,6 @@
 [package]
 name = "gamepkg"
-version = "0.1.35"
+version = "0.1.36"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -13,9 +13,14 @@ default = []
 gui = ["dep:egui-winit", "dep:eframe", "dep:gilrs", "dep:rfd", "dep:pollster", "dep:wgpu-types", "audio"]
 audio = ["dep:cpal"]
 
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [profile.native-service]
 inherits = "release"
 lto = false
+codegen-units = 16
 
 [[bin]]
 name = "gamepkg"

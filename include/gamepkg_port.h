@@ -89,6 +89,58 @@
 #define GAMEPKG_PORT_JAUDIO_NOTIFY 172u /* kind/channel/value u32 */
 #define GAMEPKG_PORT_JAUDIO_DISC 173u /* pause/prepared u32 */
 #define GAMEPKG_PORT_JAUDIO_EVENTS 174u /* repeated 24-byte typed events */
+#define GAMEPKG_PORT_J3D_MATERIAL_IDENTITY_V2 177u /* template/version u32 + 226 state words; 32-byte identity */
+#define GAMEPKG_PORT_J3D_MATERIAL_CREATE 178u /* 32-byte identity; material ID u64 */
+#define GAMEPKG_PORT_J3D_MATERIAL_RECALL 179u /* material ID u64; identity + 904 state bytes */
+#define GAMEPKG_PORT_J3D_MATERIAL_RELEASE 180u /* material ID u64; empty */
+#define GAMEPKG_PORT_J3D_FRAMEBUFFER_CREATE 181u /* width/height/format u32; framebuffer ID u64 */
+#define GAMEPKG_PORT_J3D_FRAMEBUFFER_CLEAR 182u /* fb u64 + flags/rgba/depth-bits/stencil u32; empty */
+#define GAMEPKG_PORT_J3D_RASTER_V2 183u /* material/fb u64 + counts/mask u32 + v2 vertices/textures; masked planes */
+#define GAMEPKG_PORT_J3D_PROFILE_V2 184u /* material ID u64; 32-byte profile */
+#define GAMEPKG_PORT_CALLBACK_REGISTER 185u /* kind/logical ID u32; empty; host-invoked IDs only */
+#define GAMEPKG_PORT_CALLBACK_CAPABILITIES 186u /* empty; masks/max-frames/flags u32 (16 bytes) */
+#define GAMEPKG_PORT_HOST_VI_STATE 187u /* empty; field/parity/standard/ns/flags/reserved (32 bytes) */
+#define GAMEPKG_PORT_HOST_AI_STATE 188u /* empty; rates/streams/flags + counters (32 bytes) */
+#define GAMEPKG_PORT_CALLBACK_DRAIN 189u /* max-records/capacity u32; repeated 40-byte records */
+#define GAMEPKG_PORT_CALLBACK_PCM_READ 190u /* seq/max-frames/capacity u32; 28-byte header + stereo PCM16LE */
+#define GAMEPKG_PORT_THP_READ_STREAM_CREATE 191u /* grant/start/length u64 + chunk/slots/name-len u32 + name; stream ID u64 */
+#define GAMEPKG_PORT_THP_READ_CHUNK 192u /* stream u64 + max-bytes/capacity u32; 44-byte header + bytes */
+#define GAMEPKG_PORT_THP_READ_STATUS 193u /* stream u64; 48-byte timeline status */
+#define GAMEPKG_PORT_THP_READ_RELEASE 194u /* stream u64; empty; stops the host worker */
+#define GAMEPKG_PORT_FONT_ATLAS_CREATE 195u /* 24-byte header + RGBA8 + 32-byte glyphs + 12-byte kerns; font ID u64 */
+#define GAMEPKG_PORT_FONT_ATLAS_GLYPH 196u /* font u64 + codepoint/scale u32; 24-byte metrics + RGBA8 */
+#define GAMEPKG_PORT_FONT_ATLAS_MEASURE 197u /* font u64 + count/flags u32 + codepoints; 16-byte result */
+#define GAMEPKG_PORT_FONT_ATLAS_RELEASE 198u /* font u64; empty; not idempotent */
+#define GAMEPKG_PORT_J3D_STATE_V2_WORDS 226u
+#define GAMEPKG_PORT_J3D_STATE_V2_BYTES 904u
+#define GAMEPKG_PORT_J3D_IDENTITY_BYTES 32u
+#define GAMEPKG_PORT_J3D_VERTEX_V2_WORDS 11u
+#define GAMEPKG_PORT_J3D_VERTEX_V2_BYTES 44u
+#define GAMEPKG_PORT_J3D_TEXTURE_V2_VOXELS 88u
+#define GAMEPKG_PORT_J3D_TLUT_BYTES 512u
+#define GAMEPKG_PORT_J3D_FRAMEBUFFER_MAX_DIMENSION 512u
+#define GAMEPKG_PORT_CALLBACK_KIND_VI 1u
+#define GAMEPKG_PORT_CALLBACK_KIND_DAC 2u
+#define GAMEPKG_PORT_CALLBACK_KIND_AI 3u
+#define GAMEPKG_PORT_CALLBACK_KIND_SUBFRAME 4u
+#define GAMEPKG_PORT_CALLBACK_EVENT_BYTES 40u
+#define GAMEPKG_PORT_MAX_DAC_FRAMES 560u
+#define GAMEPKG_PORT_PCM_HEADER_BYTES 28u
+#define GAMEPKG_PORT_PCM_FRAME_BYTES 4u
+#define GAMEPKG_PORT_THP_CHUNK_HEADER_BYTES 44u
+#define GAMEPKG_PORT_THP_STATUS_BYTES 48u
+#define GAMEPKG_PORT_THP_MAX_CHUNK 65536u
+#define GAMEPKG_PORT_THP_MAX_TOTAL 67108864u
+#define GAMEPKG_PORT_THP_MAX_NAME 4096u
+#define GAMEPKG_PORT_FONT_MAX_DIMENSION 1024u
+#define GAMEPKG_PORT_FONT_MAX_PIXELS 4194304u
+#define GAMEPKG_PORT_FONT_MAX_GLYPHS 512u
+#define GAMEPKG_PORT_FONT_MAX_KERNS 8192u
+#define GAMEPKG_PORT_FONT_MAX_MEASURE 4096u
+#define GAMEPKG_PORT_FONT_GLYPH_RECORD_BYTES 32u
+#define GAMEPKG_PORT_FONT_KERN_RECORD_BYTES 12u
+#define GAMEPKG_PORT_FONT_GLYPH_REPLY_HEADER_BYTES 24u
+#define GAMEPKG_PORT_FONT_KERN_FLAG 1u
 #define GAMEPKG_PORT_CLOCK_SAMPLE 65u /* empty request; 4 LE u64: counter/frequency/uptime-ms/UTC100ns-since-1601; worker only */
 #define GAMEPKG_PORT_PERFORMANCE_SAMPLE 66u /* empty request; 3 LE u64: counter/frequency/uptime-ms; worker only; never anchors calendar */
 #define GAMEPKG_PORT_IMAGE_CREATE 20u
@@ -262,6 +314,336 @@ static inline void gamepkg_port_put_u64(uint8_t *p, uint64_t v) {
 }
 static inline uint64_t gamepkg_port_get_u64(const uint8_t *p) {
     return (uint64_t)gamepkg_port_get_u32(p)|((uint64_t)gamepkg_port_get_u32(p+4)<<32);
+}
+/* Ops 177-184: reviewed v2 J3D/GX state, framebuffers and raster replies. */
+static inline int32_t gamepkg_j3d_material_identity_v2(uint32_t template_index,const uint32_t state[GAMEPKG_PORT_J3D_STATE_V2_WORDS],uint8_t identity[GAMEPKG_PORT_J3D_IDENTITY_BYTES]) {
+    uint8_t request[8u+GAMEPKG_PORT_J3D_STATE_V2_BYTES];
+    uint32_t i;
+    int32_t result;
+    if (state==NULL || identity==NULL) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(request,template_index);
+    gamepkg_port_put_u32(request+4,2u);
+    for (i=0;i<GAMEPKG_PORT_J3D_STATE_V2_WORDS;++i) gamepkg_port_put_u32(request+8u+i*4u,state[i]);
+    result = gamepkg_port_call(GAMEPKG_PORT_J3D_MATERIAL_IDENTITY_V2,request,(uint32_t)sizeof request,identity,GAMEPKG_PORT_J3D_IDENTITY_BYTES);
+    return result==(int32_t)GAMEPKG_PORT_J3D_IDENTITY_BYTES ? result : (result<0 ? result : GAMEPKG_PORT_FAILED);
+}
+static inline int32_t gamepkg_j3d_material_create(const uint8_t identity[GAMEPKG_PORT_J3D_IDENTITY_BYTES],uint64_t *material) {
+    uint8_t reply[8];
+    int32_t result;
+    if (identity==NULL || material==NULL) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_J3D_MATERIAL_CREATE,identity,GAMEPKG_PORT_J3D_IDENTITY_BYTES,reply,8);
+    if (result<0) return result;
+    if (result!=8) return GAMEPKG_PORT_FAILED;
+    *material = gamepkg_port_get_u64(reply);
+    return 8;
+}
+static inline int32_t gamepkg_j3d_material_recall(uint64_t material,uint8_t identity[GAMEPKG_PORT_J3D_IDENTITY_BYTES],uint32_t state[GAMEPKG_PORT_J3D_STATE_V2_WORDS]) {
+    uint8_t reply[GAMEPKG_PORT_J3D_IDENTITY_BYTES+GAMEPKG_PORT_J3D_STATE_V2_BYTES];
+    uint32_t i;
+    int32_t result;
+    if (identity==NULL || state==NULL) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_J3D_MATERIAL_RECALL,(const uint8_t *)&material,8,reply,(uint32_t)sizeof reply);
+    if (result<0) return result;
+    if (result!=(int32_t)sizeof reply) return GAMEPKG_PORT_FAILED;
+    memcpy(identity,reply,GAMEPKG_PORT_J3D_IDENTITY_BYTES);
+    for (i=0;i<GAMEPKG_PORT_J3D_STATE_V2_WORDS;++i) state[i]=gamepkg_port_get_u32(reply+GAMEPKG_PORT_J3D_IDENTITY_BYTES+i*4u);
+    return result;
+}
+static inline int32_t gamepkg_j3d_material_release(uint64_t material) {
+    int32_t result = gamepkg_port_call(GAMEPKG_PORT_J3D_MATERIAL_RELEASE,(const uint8_t *)&material,8,NULL,0);
+    return result==0 ? 0 : (result<0 ? result : GAMEPKG_PORT_FAILED);
+}
+static inline int32_t gamepkg_j3d_framebuffer_create(uint32_t width,uint32_t height,uint32_t format,uint64_t *framebuffer) {
+    uint8_t request[12],reply[8];
+    int32_t result;
+    if (framebuffer==NULL || width==0u || height==0u
+        || width>GAMEPKG_PORT_J3D_FRAMEBUFFER_MAX_DIMENSION
+        || height>GAMEPKG_PORT_J3D_FRAMEBUFFER_MAX_DIMENSION || format>2u) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(request,width);
+    gamepkg_port_put_u32(request+4,height);
+    gamepkg_port_put_u32(request+8,format);
+    result = gamepkg_port_call(GAMEPKG_PORT_J3D_FRAMEBUFFER_CREATE,request,12,reply,8);
+    if (result<0) return result;
+    if (result!=8) return GAMEPKG_PORT_FAILED;
+    *framebuffer = gamepkg_port_get_u64(reply);
+    return 8;
+}
+static inline int32_t gamepkg_j3d_framebuffer_clear(uint64_t framebuffer,uint32_t flags,uint32_t rgba,uint32_t depth_bits,uint32_t stencil) {
+    uint8_t request[24];
+    if (flags>7u || stencil>255u) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u64(request,framebuffer);
+    gamepkg_port_put_u32(request+8,flags);
+    gamepkg_port_put_u32(request+12,rgba);
+    gamepkg_port_put_u32(request+16,depth_bits);
+    gamepkg_port_put_u32(request+20,stencil);
+    return gamepkg_port_call(GAMEPKG_PORT_J3D_FRAMEBUFFER_CLEAR,request,24,NULL,0);
+}
+static inline int32_t gamepkg_j3d_raster_v2_header(uint8_t *request,uint64_t material,uint64_t framebuffer,uint32_t triangles,uint32_t textures,uint32_t reply_mask) {
+    if (request==NULL || triangles>512u || textures>8u || reply_mask>7u) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u64(request,material);
+    gamepkg_port_put_u64(request+8,framebuffer);
+    gamepkg_port_put_u32(request+16,triangles);
+    gamepkg_port_put_u32(request+20,textures);
+    gamepkg_port_put_u32(request+24,reply_mask);
+    return 28;
+}
+static inline int32_t gamepkg_j3d_raster_v2_vertex(uint8_t *at,uint32_t x_bits,uint32_t y_bits,uint32_t z_bits,uint32_t w_bits,uint32_t u_bits,uint32_t v_bits,uint32_t lod_bits,uint32_t ndl_bits,uint32_t fog_bits,uint32_t color,uint32_t nbt) {
+    uint32_t i;
+    const uint32_t words[GAMEPKG_PORT_J3D_VERTEX_V2_WORDS]={x_bits,y_bits,z_bits,w_bits,u_bits,v_bits,lod_bits,ndl_bits,fog_bits,color,nbt};
+    if (at==NULL) return GAMEPKG_PORT_INVALID;
+    for (i=0;i<GAMEPKG_PORT_J3D_VERTEX_V2_WORDS;++i) gamepkg_port_put_u32(at+i*4u,words[i]);
+    return GAMEPKG_PORT_J3D_VERTEX_V2_BYTES;
+}
+static inline int32_t gamepkg_j3d_raster_v2_texture(uint8_t *at,const uint8_t base[64],const uint8_t mip1[16],const uint8_t mip2[4],uint32_t tlut_format,const uint8_t *tlut,uint32_t tlut_len) {
+    if (at==NULL || base==NULL || mip1==NULL || mip2==NULL || tlut_format>3u) return GAMEPKG_PORT_INVALID;
+    if ((tlut_format==0u && tlut_len!=0u) || (tlut_format!=0u && tlut_len!=GAMEPKG_PORT_J3D_TLUT_BYTES)) return GAMEPKG_PORT_INVALID;
+    if (tlut_len!=0u && tlut==NULL) return GAMEPKG_PORT_INVALID;
+    memcpy(at,base,64);
+    memcpy(at+64,mip1,16);
+    memcpy(at+80,mip2,4);
+    gamepkg_port_put_u32(at+84,tlut_format);
+    gamepkg_port_put_u32(at+88,tlut_len);
+    if (tlut_len!=0u) memcpy(at+92,tlut,tlut_len);
+    return (int32_t)(GAMEPKG_PORT_J3D_TEXTURE_V2_VOXELS+tlut_len);
+}
+static inline int32_t gamepkg_j3d_raster_v2(const uint8_t *request,uint32_t request_bytes,uint8_t *reply,uint32_t capacity,uint32_t reply_mask,uint32_t pixels) {
+    uint32_t need;
+    int32_t result;
+    if (request==NULL || reply_mask>7u || pixels>(GAMEPKG_PORT_J3D_FRAMEBUFFER_MAX_DIMENSION*GAMEPKG_PORT_J3D_FRAMEBUFFER_MAX_DIMENSION)) return GAMEPKG_PORT_INVALID;
+    need = ((reply_mask&1u)!=0u ? pixels*4u : 0u)
+        + ((reply_mask&2u)!=0u ? pixels*4u : 0u)
+        + ((reply_mask&4u)!=0u ? pixels : 0u);
+    if (need!=0u && reply==NULL) return GAMEPKG_PORT_INVALID;
+    if (capacity<need) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_J3D_RASTER_V2,request,request_bytes,reply,need);
+    return result<0 ? result : ((uint32_t)result==need ? result : GAMEPKG_PORT_FAILED);
+}
+static inline int32_t gamepkg_j3d_profile_v2(uint64_t material,uint8_t profile[GAMEPKG_PORT_J3D_IDENTITY_BYTES]) {
+    int32_t result;
+    if (profile==NULL) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_J3D_PROFILE_V2,(const uint8_t *)&material,8,profile,GAMEPKG_PORT_J3D_IDENTITY_BYTES);
+    return result==(int32_t)GAMEPKG_PORT_J3D_IDENTITY_BYTES ? result : (result<0 ? result : GAMEPKG_PORT_FAILED);
+}
+/* Ops 185-190: host-invoked logical callbacks and copied timing facts. */
+static inline int32_t gamepkg_callback_register(uint32_t kind,uint32_t logical_id) {
+    uint8_t request[8];
+    if (kind<GAMEPKG_PORT_CALLBACK_KIND_VI || kind>GAMEPKG_PORT_CALLBACK_KIND_SUBFRAME || logical_id==0u) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(request,kind);
+    gamepkg_port_put_u32(request+4,logical_id);
+    return gamepkg_port_call(GAMEPKG_PORT_CALLBACK_REGISTER,request,8,NULL,0);
+}
+static inline int32_t gamepkg_callback_capabilities(uint32_t *supported,uint32_t *active,uint32_t *max_frames,uint32_t *flags) {
+    uint8_t reply[16];
+    int32_t result;
+    if (supported==NULL || active==NULL || max_frames==NULL || flags==NULL) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_CALLBACK_CAPABILITIES,NULL,0,reply,16);
+    if (result<0) return result;
+    if (result!=16) return GAMEPKG_PORT_FAILED;
+    *supported = gamepkg_port_get_u32(reply);
+    *active = gamepkg_port_get_u32(reply+4);
+    *max_frames = gamepkg_port_get_u32(reply+8);
+    *flags = gamepkg_port_get_u32(reply+12);
+    if (*supported!=0x1eu || (*active & ~*supported)!=0u || *max_frames==0u || (*flags&~1u)!=0u) return GAMEPKG_PORT_FAILED;
+    return 16;
+}
+static inline int32_t gamepkg_host_vi_state(uint64_t *field,uint32_t *parity,uint32_t *standard,uint64_t *present_ns,uint32_t *source_flags) {
+    uint8_t reply[32];
+    int32_t result;
+    if (field==NULL || parity==NULL || standard==NULL || present_ns==NULL || source_flags==NULL) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_HOST_VI_STATE,NULL,0,reply,32);
+    if (result<0) return result;
+    if (result!=32 || gamepkg_port_get_u32(reply+28)!=0u) return GAMEPKG_PORT_FAILED;
+    *field = gamepkg_port_get_u64(reply);
+    *parity = gamepkg_port_get_u32(reply+8);
+    *standard = gamepkg_port_get_u32(reply+12);
+    *present_ns = gamepkg_port_get_u64(reply+16);
+    *source_flags = gamepkg_port_get_u32(reply+24);
+    return 32;
+}
+static inline int32_t gamepkg_host_ai_state(uint32_t *output_rate,uint32_t *dac_rate,uint32_t *running,uint32_t *flags,uint64_t *mixed_frames,uint64_t *consumed_samples) {
+    uint8_t reply[32];
+    int32_t result;
+    if (output_rate==NULL || dac_rate==NULL || running==NULL || flags==NULL || mixed_frames==NULL || consumed_samples==NULL) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_HOST_AI_STATE,NULL,0,reply,32);
+    if (result<0) return result;
+    if (result!=32) return GAMEPKG_PORT_FAILED;
+    *output_rate = gamepkg_port_get_u32(reply);
+    *dac_rate = gamepkg_port_get_u32(reply+4);
+    *running = gamepkg_port_get_u32(reply+8);
+    *flags = gamepkg_port_get_u32(reply+12);
+    *mixed_frames = gamepkg_port_get_u64(reply+16);
+    *consumed_samples = gamepkg_port_get_u64(reply+24);
+    return 32;
+}
+static inline int32_t gamepkg_callback_drain(uint32_t max_records,uint8_t *records,uint32_t capacity) {
+    uint8_t request[8];
+    int32_t result;
+    if (max_records==0u || records==NULL || capacity==0u || capacity>GAMEPKG_PORT_MAX_MESSAGE
+        || capacity%GAMEPKG_PORT_CALLBACK_EVENT_BYTES!=0u) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(request,max_records);
+    gamepkg_port_put_u32(request+4,capacity);
+    result = gamepkg_port_call(GAMEPKG_PORT_CALLBACK_DRAIN,request,8,records,capacity);
+    return result<0 ? result : ((uint32_t)result%GAMEPKG_PORT_CALLBACK_EVENT_BYTES!=0u ? GAMEPKG_PORT_FAILED : result);
+}
+static inline int32_t gamepkg_callback_pcm_read(uint32_t seq,uint32_t max_frames,uint8_t *reply,uint32_t capacity) {
+    uint8_t request[12];
+    uint32_t frames;
+    int32_t result;
+    if (reply==NULL || max_frames==0u || max_frames>GAMEPKG_PORT_MAX_DAC_FRAMES
+        || capacity>GAMEPKG_PORT_MAX_MESSAGE
+        || capacity<GAMEPKG_PORT_PCM_HEADER_BYTES+GAMEPKG_PORT_PCM_FRAME_BYTES*max_frames) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(request,seq);
+    gamepkg_port_put_u32(request+4,max_frames);
+    gamepkg_port_put_u32(request+8,capacity);
+    result = gamepkg_port_call(GAMEPKG_PORT_CALLBACK_PCM_READ,request,12,reply,capacity);
+    if (result<0) return result;
+    if ((uint32_t)result<GAMEPKG_PORT_PCM_HEADER_BYTES) return GAMEPKG_PORT_FAILED;
+    frames = gamepkg_port_get_u32(reply+16);
+    if (frames==0u || frames>max_frames || gamepkg_port_get_u32(reply+12)!=2u
+        || gamepkg_port_get_u32(reply+24)!=0u
+        || (uint32_t)result!=GAMEPKG_PORT_PCM_HEADER_BYTES+GAMEPKG_PORT_PCM_FRAME_BYTES*frames) return GAMEPKG_PORT_FAILED;
+    return result;
+}
+/* Ops 191-194: host-owned THP read-ahead over reviewed read-only grants. */
+static inline int32_t gamepkg_thp_read_stream_create(uint64_t grant,uint64_t start,uint64_t length,uint32_t chunk,uint32_t slots,const uint8_t *name,uint32_t name_len,uint64_t *stream) {
+    uint8_t request[36u+GAMEPKG_PORT_THP_MAX_NAME],reply[8];
+    int32_t result;
+    if (grant==0u || stream==NULL || name==NULL || name_len==0u || name_len>GAMEPKG_PORT_THP_MAX_NAME
+        || chunk==0u || chunk>GAMEPKG_PORT_THP_MAX_CHUNK || slots<2u || slots>4u
+        || length==0u || length>GAMEPKG_PORT_THP_MAX_TOTAL || start>~(uint64_t)0-length) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u64(request,grant);
+    gamepkg_port_put_u64(request+8,start);
+    gamepkg_port_put_u64(request+16,length);
+    gamepkg_port_put_u32(request+24,chunk);
+    gamepkg_port_put_u32(request+28,slots);
+    gamepkg_port_put_u32(request+32,name_len);
+    memcpy(request+36,name,name_len);
+    result = gamepkg_port_call(GAMEPKG_PORT_THP_READ_STREAM_CREATE,request,36u+name_len,reply,8);
+    if (result<0) return result;
+    if (result!=8) return GAMEPKG_PORT_FAILED;
+    *stream = gamepkg_port_get_u64(reply);
+    return 8;
+}
+static inline int32_t gamepkg_thp_read_chunk(uint64_t stream,uint32_t max_bytes,uint8_t *reply,uint32_t capacity) {
+    uint8_t request[16];
+    uint32_t bytes;
+    int32_t result;
+    if (reply==NULL || stream==0u || max_bytes==0u || max_bytes>GAMEPKG_PORT_THP_MAX_CHUNK
+        || capacity>GAMEPKG_PORT_MAX_MESSAGE
+        || capacity<GAMEPKG_PORT_THP_CHUNK_HEADER_BYTES+max_bytes) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u64(request,stream);
+    gamepkg_port_put_u32(request+8,max_bytes);
+    gamepkg_port_put_u32(request+12,capacity);
+    result = gamepkg_port_call(GAMEPKG_PORT_THP_READ_CHUNK,request,16,reply,capacity);
+    if (result<0) return result;
+    if ((uint32_t)result<GAMEPKG_PORT_THP_CHUNK_HEADER_BYTES) return GAMEPKG_PORT_FAILED;
+    bytes = gamepkg_port_get_u32(reply+16);
+    if (bytes==0u || bytes>max_bytes || gamepkg_port_get_u32(reply+40)!=0u || gamepkg_port_get_u32(reply+20)>7u
+        || (uint32_t)result!=GAMEPKG_PORT_THP_CHUNK_HEADER_BYTES+bytes) return GAMEPKG_PORT_FAILED;
+    return result;
+}
+static inline int32_t gamepkg_thp_read_status(uint64_t stream,uint8_t status[GAMEPKG_PORT_THP_STATUS_BYTES]) {
+    int32_t result;
+    if (status==NULL || stream==0u) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_THP_READ_STATUS,(const uint8_t *)&stream,8,status,GAMEPKG_PORT_THP_STATUS_BYTES);
+    if (result<0) return result;
+    if (result!=(int32_t)GAMEPKG_PORT_THP_STATUS_BYTES || gamepkg_port_get_u64(status)!=stream
+        || gamepkg_port_get_u32(status+28)>7u) return GAMEPKG_PORT_FAILED;
+    return result;
+}
+static inline int32_t gamepkg_thp_read_release(uint64_t stream) {
+    int32_t result;
+    if (stream==0u) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_THP_READ_RELEASE,(const uint8_t *)&stream,8,NULL,0);
+    return result==0 ? 0 : (result<0 ? result : GAMEPKG_PORT_FAILED);
+}
+/* Ops 195-198: copied RGBA8 font atlases and measured glyph runs. */
+static inline int32_t gamepkg_font_atlas_create(uint32_t width,uint32_t height,const uint8_t *rgba,const uint8_t *glyphs,uint32_t glyph_count,const uint8_t *kerns,uint32_t kern_count,uint64_t *font) {
+    uint32_t pixels,request_bytes;
+    uint8_t request[24u+GAMEPKG_PORT_FONT_MAX_PIXELS+GAMEPKG_PORT_FONT_MAX_GLYPHS*32u+GAMEPKG_PORT_FONT_MAX_KERNS*12u],reply[8];
+    int32_t result;
+    if (font==NULL || rgba==NULL || width==0u || height==0u
+        || width>GAMEPKG_PORT_FONT_MAX_DIMENSION || height>GAMEPKG_PORT_FONT_MAX_DIMENSION
+        || glyph_count>GAMEPKG_PORT_FONT_MAX_GLYPHS || kern_count>GAMEPKG_PORT_FONT_MAX_KERNS
+        || (glyph_count!=0u && glyphs==NULL) || (kern_count!=0u && kerns==NULL)) return GAMEPKG_PORT_INVALID;
+    pixels = width*height*4u;
+    if (pixels==0u || pixels>GAMEPKG_PORT_FONT_MAX_PIXELS) return GAMEPKG_PORT_INVALID;
+    request_bytes = 24u+pixels+glyph_count*32u+kern_count*12u;
+    if (request_bytes>GAMEPKG_PORT_MAX_MESSAGE) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(request,width);
+    gamepkg_port_put_u32(request+4,height);
+    gamepkg_port_put_u32(request+8,glyph_count);
+    gamepkg_port_put_u32(request+12,kern_count);
+    gamepkg_port_put_u32(request+16,0);
+    gamepkg_port_put_u32(request+20,0);
+    memcpy(request+24,rgba,pixels);
+    if (glyph_count!=0u) memcpy(request+24u+pixels,glyphs,glyph_count*32u);
+    if (kern_count!=0u) memcpy(request+24u+pixels+glyph_count*32u,kerns,kern_count*12u);
+    result = gamepkg_port_call(GAMEPKG_PORT_FONT_ATLAS_CREATE,request,request_bytes,reply,8);
+    if (result<0) return result;
+    if (result!=8) return GAMEPKG_PORT_FAILED;
+    *font = gamepkg_port_get_u64(reply);
+    return 8;
+}
+static inline int32_t gamepkg_font_glyph_record(uint8_t *at,uint32_t codepoint,uint32_t x,uint32_t y,uint32_t w,uint32_t h,uint32_t advance,int32_t bearing_x,int32_t bearing_y) {
+    if (at==NULL) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(at,codepoint);
+    gamepkg_port_put_u32(at+4,x);
+    gamepkg_port_put_u32(at+8,y);
+    gamepkg_port_put_u32(at+12,w);
+    gamepkg_port_put_u32(at+16,h);
+    gamepkg_port_put_u32(at+20,advance);
+    gamepkg_port_put_u32(at+24,(uint32_t)bearing_x);
+    gamepkg_port_put_u32(at+28,(uint32_t)bearing_y);
+    return GAMEPKG_PORT_FONT_GLYPH_RECORD_BYTES;
+}
+static inline int32_t gamepkg_font_kern_record(uint8_t *at,uint32_t first,uint32_t second,int32_t offset) {
+    if (at==NULL) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(at,first);
+    gamepkg_port_put_u32(at+4,second);
+    gamepkg_port_put_u32(at+8,(uint32_t)offset);
+    return GAMEPKG_PORT_FONT_KERN_RECORD_BYTES;
+}
+static inline int32_t gamepkg_font_atlas_glyph(uint64_t font,uint32_t codepoint,uint32_t scale,uint8_t *reply,uint32_t capacity) {
+    uint8_t request[16];
+    uint32_t width,height,pixels,needed;
+    int32_t result;
+    if (reply==NULL || font==0u || scale>4u || capacity<GAMEPKG_PORT_FONT_GLYPH_REPLY_HEADER_BYTES || capacity>GAMEPKG_PORT_MAX_MESSAGE) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u64(request,font);
+    gamepkg_port_put_u32(request+8,codepoint);
+    gamepkg_port_put_u32(request+12,scale);
+    result = gamepkg_port_call(GAMEPKG_PORT_FONT_ATLAS_GLYPH,request,16,reply,capacity);
+    if (result<0) return result;
+    if ((uint32_t)result<GAMEPKG_PORT_FONT_GLYPH_REPLY_HEADER_BYTES || gamepkg_port_get_u32(reply+20)!=0u) return GAMEPKG_PORT_FAILED;
+    width = gamepkg_port_get_u32(reply);
+    height = gamepkg_port_get_u32(reply+4);
+    if ((uint64_t)width*(uint64_t)height*4u>GAMEPKG_PORT_FONT_MAX_PIXELS) return GAMEPKG_PORT_FAILED;
+    pixels = width*height*4u;
+    needed = GAMEPKG_PORT_FONT_GLYPH_REPLY_HEADER_BYTES+pixels;
+    return (uint32_t)result==needed ? result : GAMEPKG_PORT_FAILED;
+}
+static inline int32_t gamepkg_font_atlas_measure(uint64_t font,const uint32_t *codepoints,uint32_t count,uint32_t flags,uint32_t *advance,uint32_t *glyph_count) {
+    uint8_t request[16u+GAMEPKG_PORT_FONT_MAX_MEASURE*4u],reply[16];
+    uint32_t i;
+    int32_t result;
+    if (advance==NULL || glyph_count==NULL || font==0u || count>GAMEPKG_PORT_FONT_MAX_MEASURE
+        || (count!=0u && codepoints==NULL) || (flags&~GAMEPKG_PORT_FONT_KERN_FLAG)!=0u) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u64(request,font);
+    gamepkg_port_put_u32(request+8,count);
+    gamepkg_port_put_u32(request+12,flags);
+    for (i=0;i<count;++i) gamepkg_port_put_u32(request+16u+i*4u,codepoints[i]);
+    result = gamepkg_port_call(GAMEPKG_PORT_FONT_ATLAS_MEASURE,request,16u+count*4u,reply,16);
+    if (result<0) return result;
+    if (result!=16 || gamepkg_port_get_u32(reply+8)!=0u || gamepkg_port_get_u32(reply+12)!=0u) return GAMEPKG_PORT_FAILED;
+    *advance = gamepkg_port_get_u32(reply);
+    *glyph_count = gamepkg_port_get_u32(reply+4);
+    return 16;
+}
+static inline int32_t gamepkg_font_atlas_release(uint64_t font) {
+    int32_t result;
+    if (font==0u) return GAMEPKG_PORT_INVALID;
+    result = gamepkg_port_call(GAMEPKG_PORT_FONT_ATLAS_RELEASE,(const uint8_t *)&font,8,NULL,0);
+    return result==0 ? 0 : (result<0 ? result : GAMEPKG_PORT_FAILED);
 }
 /* One exact motor pulse for one numbered VI field. Replayed frames are rejected. */
 static inline int32_t gamepkg_rumble_frame(uint32_t player,uint16_t low,uint16_t high,uint64_t frame) {

@@ -6,7 +6,8 @@ use super::{
     graphics::Pipeline,
     owner::{Grants, Owner},
     preparation::Artifact,
-    Backend, Error, Frame, Result as ServiceResult, Session, WindowCommand, WindowState,
+    AiSnapshot, Backend, CallbackSink, Error, Frame, Result as ServiceResult, Session, ViSnapshot,
+    WindowCommand, WindowState,
 };
 use crate::manifest::Manifest;
 use anyhow::{ensure, Context, Result};
@@ -125,6 +126,15 @@ impl Backend for WindowBackend {
     }
     fn audio(&mut self, data: &[i16], channels: u32) -> ServiceResult<()> {
         self.desktop.audio(data, channels)
+    }
+    fn callback_sink(&self) -> Option<CallbackSink> {
+        Backend::callback_sink(&self.desktop)
+    }
+    fn host_vi_state(&self) -> Option<ViSnapshot> {
+        Backend::host_vi_state(&self.desktop)
+    }
+    fn host_ai_state(&self) -> Option<AiSnapshot> {
+        Backend::host_ai_state(&self.desktop)
     }
     fn rumble(&mut self, id: u64, low: u16, high: u16, ms: u32) -> ServiceResult<()> {
         self.desktop.rumble(id, low, high, ms)

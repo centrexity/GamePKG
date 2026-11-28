@@ -562,6 +562,271 @@ pub fn objects(nm: &Path, objects: &[std::path::PathBuf]) -> Result<()> {
     )
 }
 
+const LINKED_BINARY_BYTES: u64 = 256 * 1024 * 1024;
+
+fn linked_section_disallowed(name: &str) -> bool {
+    name.starts_with(".llvmbc") || name.starts_with(".llvmcmd") || name.starts_with(".gnu.lto")
+}
+
+/// Parse only the executable headers. The linker has already resolved LTO; any
+/// bitcode section still present means an unreviewed payload reached the image.
+fn check_linked_sections(path: &Path) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = crate::files::open_regular(path, LINKED_BINARY_BYTES, false)?;
+    let size = file.metadata()?.len();
+    let mut header = [0u8; 64];
+    let length = file.read(&mut header)?;
+    let elf = length >= 52
+        && &header[..4] == b"\x7fELF"
+        && matches!(header[4], 1 | 2)
+        && matches!(header[5], 1 | 2)
+        && header[6] == 1
+        && matches!(u16::from_le_bytes([header[16], header[17]]), 2 | 3);
+    let pe = length >= 64 && &header[..2] == b"MZ";
+    ensure!(
+        elf || pe,
+        "linked binary is not a recognizable ELF/PE executable"
+    );
+    if elf {
+        let big = header[5] == 2;
+        let u16_at = |b: &[u8], n: usize| {
+            let pair = [b[n], b[n + 1]];
+            if big {
+                u16::from_be_bytes(pair)
+            } else {
+                u16::from_le_bytes(pair)
+            }
+        };
+        let u32_at = |b: &[u8], n: usize| {
+            let bytes: [u8; 4] = b[n..n + 4].try_into().unwrap();
+            if big {
+                u32::from_be_bytes(bytes)
+            } else {
+                u32::from_le_bytes(bytes)
+            }
+        };
+        let u64_at = |b: &[u8], n: usize| {
+            let bytes: [u8; 8] = b[n..n + 8].try_into().unwrap();
+            if big {
+                u64::from_be_bytes(bytes)
+            } else {
+                u64::from_le_bytes(bytes)
+            }
+        };
+        let wide = header[4] == 2;
+        ensure!(!wide || length == 64, "truncated linked ELF64 header");
+        let (offset, entry, count, names) = if wide {
+            (
+                u64_at(&header, 40),
+                u16_at(&header, 58),
+                u16_at(&header, 60),
+                u16_at(&header, 62),
+            )
+        } else {
+            (
+                u64::from(u32_at(&header, 32)),
+                u16_at(&header, 46),
+                u16_at(&header, 48),
+                u16_at(&header, 50),
+            )
+        };
+        ensure!(
+            entry == if wide { 64 } else { 40 } && count > 0 && names > 0 && names < count,
+            "linked ELF has no auditable section table"
+        );
+        ensure!(
+            offset
+                .checked_add(u64::from(entry) * u64::from(count))
+                .is_some_and(|end| end <= size),
+            "linked ELF section table outside binary"
+        );
+        file.seek(SeekFrom::Start(offset))?;
+        let mut sections = Vec::new();
+        for _ in 0..count {
+            let mut section = vec![0; usize::from(entry)];
+            file.read_exact(&mut section)?;
+            sections.push(section);
+        }
+        let table = &sections[usize::from(names)];
+        let (at, len) = if wide {
+            (u64_at(table, 24), u64_at(table, 32))
+        } else {
+            (u64::from(u32_at(table, 16)), u64::from(u32_at(table, 20)))
+        };
+        ensure!(
+            len <= 16 * 1024 * 1024 && at.checked_add(len).is_some_and(|end| end <= size),
+            "invalid linked ELF section names"
+        );
+        let mut strings = vec![0; len as usize];
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut strings)?;
+        for section in &sections {
+            let name = strings
+                .get(u32_at(section, 0) as usize..)
+                .context("invalid linked ELF section name")?;
+            let end = name
+                .iter()
+                .take(4097)
+                .position(|byte| *byte == 0)
+                .context("unterminated linked ELF section name")?;
+            let name = std::str::from_utf8(&name[..end])?;
+            ensure!(
+                !linked_section_disallowed(name),
+                "linked binary retains an embedded LTO/bitcode section: {name}"
+            );
+        }
+    } else {
+        let pe_at = u64::from(u32::from_le_bytes(header[0x3c..0x40].try_into().unwrap()));
+        ensure!(
+            pe_at >= 64 && pe_at.checked_add(24).is_some_and(|end| end <= size),
+            "invalid PE header offset"
+        );
+        file.seek(SeekFrom::Start(pe_at))?;
+        let mut header_block = [0u8; 24];
+        file.read_exact(&mut header_block)?;
+        ensure!(
+            &header_block[..4] == b"PE\0\0",
+            "linked PE signature missing"
+        );
+        let optional = u16::from_le_bytes([header_block[20], header_block[21]]);
+        let sections = pe_at
+            .checked_add(24)
+            .and_then(|at| at.checked_add(u64::from(optional)))
+            .context("invalid PE optional header size")?;
+        ensure!(sections <= size, "invalid PE section table offset");
+        let count = u16::from_le_bytes([header_block[6], header_block[7]]);
+        let table_end = sections
+            .checked_add(u64::from(count) * 40)
+            .context("invalid PE section table")?;
+        ensure!(count > 0 && table_end <= size, "invalid PE section table");
+        let mut strings = Vec::new();
+        file.seek(SeekFrom::Start(sections))?;
+        for _ in 0..count {
+            let mut section = [0u8; 40];
+            file.read_exact(&mut section)?;
+            let short = std::str::from_utf8(&section[..8])?.trim_end_matches('\0');
+            let name = if let Some(number) = short.strip_prefix('/') {
+                if strings.is_empty() {
+                    file.seek(SeekFrom::Start(table_end))?;
+                    let mut length = [0u8; 4];
+                    file.read_exact(&mut length)?;
+                    let length = u32::from_le_bytes(length);
+                    ensure!(
+                        (4..=16 * 1024 * 1024).contains(&length)
+                            && table_end
+                                .checked_add(u64::from(length))
+                                .is_some_and(|end| end <= size),
+                        "invalid PE section string table"
+                    );
+                    strings = vec![0; length as usize];
+                    strings[..4].copy_from_slice(&length.to_le_bytes());
+                    file.read_exact(&mut strings[4..])?;
+                }
+                let offset = number.parse::<usize>()?;
+                ensure!(offset >= 4, "invalid PE section name offset");
+                let tail = strings
+                    .get(offset..)
+                    .context("PE section name outside string table")?;
+                let end = tail
+                    .iter()
+                    .take(4097)
+                    .position(|byte| *byte == 0)
+                    .context("unterminated PE section name")?;
+                std::str::from_utf8(&tail[..end])?
+            } else {
+                short
+            };
+            ensure!(
+                !linked_section_disallowed(name),
+                "linked binary retains an embedded LTO/bitcode section: {name}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Direct platform imports are forbidden even in the final executable: guest
+/// code must not reach SDL, Vulkan/OpenGL, windowing, input, high-level files,
+/// networking or dynamic loading. The pinned compiler runtime and libc also
+/// use low-level allocation/mapping/syscall entry points (`malloc`, `mmap`,
+/// `mprotect`, `open64`, `syscall`, `read`, `write`, ...); those are ordinary
+/// trusted imports and are allowed by omission. Guest source and object audits
+/// remain the primary barrier against direct calls to any of them.
+fn linked_import_denied(symbol: &str) -> bool {
+    let bare = symbol.split('@').next().unwrap_or(symbol);
+    let bare = bare.strip_prefix("__imp_").unwrap_or(bare);
+    let bare = bare.strip_prefix('_').unwrap_or(bare);
+    bare.starts_with("SDL")
+        || bare.starts_with("vk")
+        || bare.starts_with("glX")
+        || bare.starts_with("wgl")
+        || (bare.starts_with("gl") && bare.as_bytes().get(2).is_some_and(u8::is_ascii_uppercase))
+        || bare.starts_with("CreateFile")
+        || bare.starts_with("LoadLibrary")
+        || bare.starts_with("VirtualAlloc")
+        || bare.starts_with("VirtualProtect")
+        || matches!(
+            bare,
+            "XInputGetState"
+                | "ReadFile"
+                | "WriteFile"
+                | "GetProcAddress"
+                | "socket"
+                | "connect"
+                | "bind"
+                | "send"
+                | "recv"
+                | "sendto"
+                | "recvfrom"
+                | "dlopen"
+                | "dlsym"
+                | "system"
+                | "execve"
+                | "fopen"
+                | "fopen64"
+                | "freopen"
+                | "ioctl"
+        )
+}
+
+/// Final audit of the linked executable before its hash enters a receipt. The
+/// pinned nm reads undefined dynamic symbols only; bounded output and the
+/// version/thunk normalization keep aliases from hiding a forbidden import.
+pub fn linked_binary(nm: &Path, path: &Path) -> Result<()> {
+    check_linked_sections(path)?;
+    let mut command = std::process::Command::new(nm);
+    command
+        .args([
+            "--undefined-only",
+            "--extern-only",
+            "--format=just-symbols",
+            "--no-demangle",
+        ])
+        .arg(path.canonicalize()?);
+    let result = crate::compiler::run_timed(&mut command, Duration::from_secs(30))?;
+    ensure!(
+        result.status.success(),
+        "cannot inspect linked binary: {}",
+        result.stderr
+    );
+    ensure!(
+        result.stdout_bytes.len() < crate::compiler::DIAGNOSTICS && result.stderr.is_empty(),
+        "linked binary audit output is incomplete or contains tool diagnostics"
+    );
+    let text = std::str::from_utf8(&result.stdout_bytes)?;
+    for symbol in text.lines().filter(|symbol| !symbol.is_empty()) {
+        ensure!(
+            symbol.len() <= 4096 && !symbol.chars().any(char::is_whitespace),
+            "invalid linked binary symbol"
+        );
+        ensure!(
+            !linked_import_denied(symbol),
+            "linked binary imports a direct platform/graphics/input/file/network service: {symbol}"
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -693,6 +958,142 @@ mod tests {
                 "game_local",
             ],
             ["game_local"],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn linked_binary_denylist_ignores_symbol_versions_and_import_thunks() {
+        for symbol in [
+            "SDL_PollEvent",
+            "SDL_PollEvent@SDL_2_0",
+            "__imp_SDL_CreateWindow",
+            "vkCreateInstance@@VULKAN_1",
+            "glDrawElements",
+            "glXSwapBuffers",
+            "wglCreateContext",
+            "XInputGetState",
+            "_XInputGetState@8",
+            "__imp_CreateFileA",
+            "_CreateFileW@20",
+            "ReadFile@8",
+            "WriteFile",
+            "LoadLibraryExW@12",
+            "GetProcAddress",
+            "VirtualAllocEx",
+            "VirtualProtect",
+            "socket@GLIBC_2.2.5",
+            "_connect@12",
+            "bind",
+            "sendto",
+            "recv",
+            "__imp_dlopen",
+            "dlsym@GLIBC_2.34",
+            "system",
+            "execve",
+            "fopen",
+            "ioctl",
+        ] {
+            assert!(linked_import_denied(symbol), "{symbol}");
+        }
+        for symbol in [
+            "malloc",
+            "free",
+            "calloc",
+            "realloc",
+            "memcpy@GLIBC_2.14",
+            "__imp_memmove",
+            "memset",
+            "read@GLIBC_2.2.5",
+            "write@GLIBC_2.2.5",
+            "syscall@GLIBC_2.2.5",
+            "open64@GLIBC_2.2.5",
+            "openat",
+            "mmap@GLIBC_2.4",
+            "mprotect",
+            "clock_gettime@GLIBC_2.17",
+            "gettimeofday",
+            "nanosleep",
+            "futex",
+            "pthread_create",
+            "__libc_start_main",
+            "__stack_chk_fail",
+            "gamepkg_port_call",
+        ] {
+            assert!(!linked_import_denied(symbol), "{symbol}");
+        }
+    }
+
+    fn bitcode_elf(section: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 256];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = 2;
+        bytes[5] = 1;
+        bytes[6] = 1;
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&62u16.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[40..48].copy_from_slice(&64u64.to_le_bytes());
+        bytes[58..60].copy_from_slice(&64u16.to_le_bytes());
+        bytes[60..62].copy_from_slice(&2u16.to_le_bytes());
+        bytes[62..64].copy_from_slice(&1u16.to_le_bytes());
+        bytes[128..132].copy_from_slice(&1u32.to_le_bytes());
+        bytes[152..160].copy_from_slice(&192u64.to_le_bytes());
+        bytes[160..168].copy_from_slice(&(section.len() as u64 + 2).to_le_bytes());
+        bytes[193..193 + section.len()].copy_from_slice(section);
+        bytes[193 + section.len()] = 0;
+        bytes
+    }
+
+    fn bitcode_pe(section: &[u8]) -> Vec<u8> {
+        assert!(section.len() <= 8);
+        let mut bytes = vec![0; 512];
+        bytes[..2].copy_from_slice(b"MZ");
+        bytes[0x3c..0x40].copy_from_slice(&128u32.to_le_bytes());
+        bytes[128..132].copy_from_slice(b"PE\0\0");
+        bytes[134..136].copy_from_slice(&1u16.to_le_bytes());
+        bytes[148..150].copy_from_slice(&240u16.to_le_bytes());
+        bytes[392..392 + section.len()].copy_from_slice(section);
+        bytes
+    }
+
+    #[test]
+    fn linked_binary_rejects_bitcode_sections_in_both_executable_formats() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for name in [b".llvmbc".as_slice(), b".llvmcmd", b".gnu.lto.temp"] {
+            std::fs::write(file.path(), bitcode_elf(name)).unwrap();
+            assert!(check_linked_sections(file.path()).is_err(), "{name:?}");
+        }
+        std::fs::write(file.path(), bitcode_elf(b".text")).unwrap();
+        check_linked_sections(file.path()).unwrap();
+        for name in [b".llvmbc".as_slice(), b".llvmcmd", b".gnu.lto"] {
+            std::fs::write(file.path(), bitcode_pe(name)).unwrap();
+            assert!(check_linked_sections(file.path()).is_err(), "{name:?}");
+        }
+        std::fs::write(file.path(), bitcode_pe(b".text")).unwrap();
+        check_linked_sections(file.path()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_binary_rejects_forbidden_and_accepts_normal_imports() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("game");
+        std::fs::write(&binary, bitcode_elf(b".text")).unwrap();
+        let check = |name: &str, symbols: &str| {
+            let script = directory.path().join(name);
+            std::fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' '{symbols}'\n"))?;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+            linked_binary(&script, &binary)
+        };
+        let denied = check("denied-nm", "memcpy\nSDL_PollEvent@SDL_2_0\n")
+            .unwrap_err()
+            .to_string();
+        assert!(denied.contains("direct platform"), "{denied}");
+        check(
+            "normal-nm",
+            "malloc\nfree\nmemcpy@GLIBC_2.14\nclock_gettime\nread\nwrite\n",
         )
         .unwrap();
     }

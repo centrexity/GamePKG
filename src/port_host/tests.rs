@@ -55,6 +55,46 @@ fn number(bytes: Vec<u8>) -> u64 {
     u64::from_le_bytes(bytes.try_into().unwrap())
 }
 
+#[derive(Clone, Default)]
+struct TimingBackend {
+    queue: CallbackSink,
+    vi: ViSnapshot,
+    ai: AiSnapshot,
+}
+impl Backend for TimingBackend {
+    fn window(&mut self, _: WindowCommand) -> Result<()> {
+        Ok(())
+    }
+    fn present(&mut self, _: Frame) -> Result<()> {
+        Ok(())
+    }
+    fn audio(&mut self, _: &[i16], _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn rumble(&mut self, _: u64, _: u16, _: u16, _: u32) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+    fn callback_sink(&self) -> Option<CallbackSink> {
+        Some(self.queue.clone())
+    }
+    fn host_vi_state(&self) -> Option<ViSnapshot> {
+        Some(self.vi)
+    }
+    fn host_ai_state(&self) -> Option<AiSnapshot> {
+        Some(self.ai)
+    }
+}
+fn timing_host(vi: ViSnapshot, ai: AiSnapshot) -> Session<TimingBackend> {
+    Session::new(
+        permissions(),
+        TimingBackend {
+            queue: CallbackQueue::default(),
+            vi,
+            ai,
+        },
+    )
+}
+
 #[test]
 fn launch_settings_are_read_only_and_report_unsupported_without_a_launch() {
     let mut host = host();
@@ -1730,4 +1770,276 @@ fn presentation_and_jaudio_ops_are_session_scoped_and_bounded() {
     assert_eq!(events.len(), 24);
     assert_eq!(&events[0..4], &2u32.to_le_bytes());
     assert_eq!(&events[4..8], &0u32.to_le_bytes());
+}
+
+#[test]
+fn callback_capabilities_register_validation_and_host_snapshots_use_fixed_wire() {
+    assert_eq!((FIRST_OPCODE, LAST_OPCODE), (185, 190));
+    assert_eq!(OP_CALLBACK_REGISTER, 185);
+    assert_eq!(OP_CALLBACK_DRAIN, 189);
+    assert_eq!(OP_CALLBACK_PCM_READ, 190);
+
+    let mut h = host();
+    let caps = h.callback_capabilities();
+    assert_eq!(&caps[..4], &0b11110u32.to_le_bytes());
+    assert_eq!(&caps[4..8], &0u32.to_le_bytes());
+    assert_eq!(&caps[8..12], &MAX_DAC_FRAMES.to_le_bytes());
+    assert_eq!(&caps[12..], &0u32.to_le_bytes());
+    assert_eq!(h.register_callback(KIND_VI, 7), Ok(()));
+    assert_eq!(h.register_callback(KIND_DAC, 8), Ok(()));
+    // Logical IDs are global: a collision with another kind is refused.
+    assert_eq!(h.register_callback(KIND_AI, 7), Err(Error::Busy));
+    assert_eq!(h.register_callback(KIND_VI, 8), Err(Error::Busy));
+    assert_eq!(h.register_callback(KIND_AI, 0), Err(Error::Invalid));
+    assert_eq!(h.register_callback(0, 9), Err(Error::Invalid));
+    assert_eq!(h.register_callback(5, 9), Err(Error::Invalid));
+    assert_eq!(h.register_callback(KIND_VI, 7), Ok(()));
+    let active = u32::from_le_bytes(h.callback_capabilities()[4..8].try_into().unwrap());
+    assert_eq!(active, (1 << KIND_VI) | (1 << KIND_DAC));
+
+    let vi = ViSnapshot {
+        present_field: 42,
+        parity: 1,
+        standard: 0,
+        present_ns: 123_456,
+        source_flags: 2,
+    };
+    let ai = AiSnapshot {
+        output_rate_hz: 96_000,
+        dac_rate_hz: 32_028,
+        running_streams: 2,
+        flags: 1,
+        mixed_frames: 99,
+        consumed_samples: 77,
+    };
+    let t = timing_host(vi, ai);
+    let state = t.host_vi_state();
+    assert_eq!(&state[..8], &42u64.to_le_bytes());
+    assert_eq!(&state[8..12], &1u32.to_le_bytes());
+    assert_eq!(&state[12..16], &0u32.to_le_bytes());
+    assert_eq!(&state[16..24], &123_456u64.to_le_bytes());
+    assert_eq!(&state[24..28], &2u32.to_le_bytes());
+    assert_eq!(&state[28..], &0u32.to_le_bytes());
+    let state = t.host_ai_state();
+    assert_eq!(&state[..4], &96_000u32.to_le_bytes());
+    assert_eq!(&state[4..8], &32_028u32.to_le_bytes());
+    assert_eq!(&state[8..12], &2u32.to_le_bytes());
+    assert_eq!(&state[12..16], &1u32.to_le_bytes());
+    assert_eq!(&state[16..24], &99u64.to_le_bytes());
+    assert_eq!(&state[24..], &77u64.to_le_bytes());
+
+    // Test backends with no timing sites remain safely empty.
+    let mut plain = host();
+    assert!(plain
+        .callback_drain(4, 4 * CALLBACK_EVENT_BYTES)
+        .unwrap()
+        .is_empty());
+    assert_eq!(plain.callback_pcm_read(1, 1, 32), Err(Error::Denied));
+}
+
+#[test]
+fn callback_drain_is_40_byte_records_resolves_ids_and_orders_retrace_before_dac() {
+    let queue = CallbackQueue::new(8, 2);
+    let mut h = Session::new(
+        permissions(),
+        TimingBackend {
+            queue: queue.clone(),
+            ..TimingBackend::default()
+        },
+    );
+    h.register_callback(KIND_VI, 11).unwrap();
+    h.register_callback(KIND_DAC, 12).unwrap();
+    let event = |kind, host_ns, field| CallbackEvent {
+        kind,
+        logical_id: 0,
+        seq: 0,
+        host_ns,
+        field_or_sample: field,
+        value0: 3,
+        value1: 4,
+    };
+    // Deliberately push DAC first; both fall in the same 1 ms bucket.
+    queue.try_push(event(KIND_DAC, 10_500_000, 3)).unwrap();
+    queue.try_push(event(KIND_VI, 10_900_000, 4)).unwrap();
+    queue.try_push(event(KIND_AI, 11_000_000, 5)).unwrap();
+    let bytes = h.callback_drain(8, 3 * CALLBACK_EVENT_BYTES).unwrap();
+    assert_eq!(bytes.len(), 2 * CALLBACK_EVENT_BYTES);
+    let kind = |offset: usize| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    let id = |offset: usize| u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap());
+    assert_eq!(kind(0), KIND_VI);
+    assert_eq!(id(0), 11);
+    assert_eq!(kind(CALLBACK_EVENT_BYTES), KIND_DAC);
+    assert_eq!(id(CALLBACK_EVENT_BYTES), 12);
+    // Sequence is assigned by host push order; the unregistered AI event was
+    // consumed with the batch and is not exposed on the wire.
+    assert_eq!(u64::from_le_bytes(bytes[8..16].try_into().unwrap()), 2);
+    assert_eq!(
+        u64::from_le_bytes(
+            bytes[CALLBACK_EVENT_BYTES + 8..CALLBACK_EVENT_BYTES + 16]
+                .try_into()
+                .unwrap()
+        ),
+        1
+    );
+    assert_eq!(
+        u64::from_le_bytes(bytes[16..24].try_into().unwrap()),
+        10_900_000
+    );
+    assert_eq!(u64::from_le_bytes(bytes[24..32].try_into().unwrap()), 4);
+    assert!(h
+        .callback_drain(8, 8 * CALLBACK_EVENT_BYTES)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        h.callback_drain(1, CALLBACK_EVENT_BYTES - 1),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        h.callback_drain(0, CALLBACK_EVENT_BYTES),
+        Err(Error::Invalid)
+    );
+}
+
+#[test]
+fn callback_commit_is_atomic_on_overflow_and_does_not_advance_clocks() {
+    let queue = CallbackQueue::new(2, 1);
+    let mut h = Session::new(
+        permissions(),
+        TimingBackend {
+            queue: queue.clone(),
+            vi: ViSnapshot::default(),
+            ai: AiSnapshot::default(),
+        },
+    );
+    h.register_callback(KIND_VI, 21).unwrap();
+    h.register_callback(KIND_DAC, 22).unwrap();
+    let event = |kind, host_ns| CallbackEvent {
+        kind,
+        logical_id: 0,
+        seq: 0,
+        host_ns,
+        field_or_sample: 7,
+        value0: 1,
+        value1: 2,
+    };
+    let vi = ViSnapshot {
+        present_field: 55,
+        parity: 1,
+        standard: 0,
+        present_ns: 900,
+        source_flags: 1,
+    };
+    let ai = AiSnapshot {
+        output_rate_hz: 48_000,
+        dac_rate_hz: 32_028,
+        running_streams: 1,
+        flags: 1,
+        mixed_frames: 560,
+        consumed_samples: 560,
+    };
+    let pcm = PcmSnapshot::new(9, 48_000, 2, 1, 0, &[10, -10]).unwrap();
+    assert_eq!(
+        h.commit_callbacks(
+            vec![event(KIND_VI, 1), event(KIND_DAC, 2), event(KIND_AI, 3)],
+            Some(pcm),
+            Some(vi),
+            Some(ai),
+        ),
+        Err(Error::Busy)
+    );
+    assert!(h.callback_overflow());
+    assert_eq!(&h.callback_capabilities()[12..], &1u32.to_le_bytes());
+    assert!(h
+        .callback_drain(8, 8 * CALLBACK_EVENT_BYTES)
+        .unwrap()
+        .is_empty());
+    assert_eq!(&h.host_vi_state()[..8], &0u64.to_le_bytes());
+    assert_eq!(&h.host_ai_state()[..4], &0u32.to_le_bytes());
+
+    assert_eq!(
+        h.commit_callbacks(
+            vec![event(KIND_VI, 1), event(KIND_DAC, 2)],
+            None,
+            Some(vi),
+            Some(ai)
+        ),
+        Ok(())
+    );
+    assert_eq!(&h.host_vi_state()[..8], &55u64.to_le_bytes());
+    assert_eq!(&h.host_ai_state()[16..24], &560u64.to_le_bytes());
+    let drained = h.callback_drain(8, 8 * CALLBACK_EVENT_BYTES).unwrap();
+    assert_eq!(drained.len(), 2 * CALLBACK_EVENT_BYTES);
+    assert_eq!(u64::from_le_bytes(drained[8..16].try_into().unwrap()), 1);
+    assert_eq!(
+        u64::from_le_bytes(
+            drained[CALLBACK_EVENT_BYTES + 8..CALLBACK_EVENT_BYTES + 16]
+                .try_into()
+                .unwrap()
+        ),
+        2
+    );
+}
+
+#[test]
+fn callback_pcm_read_is_bounded_stereo_and_sequence_scoped() {
+    let queue = CallbackQueue::new(4, 2);
+    let mut h = Session::new(
+        permissions(),
+        TimingBackend {
+            queue: queue.clone(),
+            ..TimingBackend::default()
+        },
+    );
+    let seq = queue.peek_pcm_seq();
+    let snapshot = PcmSnapshot::new(seq, 48_000, 1, 2, 5, &[100, -100]).unwrap();
+    h.commit_callbacks(Vec::new(), Some(snapshot), None, None)
+        .unwrap();
+    let bytes = h.callback_pcm_read(seq, 2, 28 + 8).unwrap();
+    assert_eq!(bytes.len(), 36);
+    assert_eq!(&bytes[..8], &u64::from(seq).to_le_bytes());
+    assert_eq!(&bytes[8..12], &48_000u32.to_le_bytes());
+    assert_eq!(&bytes[12..16], &2u32.to_le_bytes());
+    assert_eq!(&bytes[16..20], &2u32.to_le_bytes());
+    assert_eq!(&bytes[20..24], &5u32.to_le_bytes());
+    assert_eq!(&bytes[24..28], &0u32.to_le_bytes());
+    assert_eq!(&bytes[28..30], &100i16.to_le_bytes());
+    assert_eq!(&bytes[30..32], &100i16.to_le_bytes());
+    assert_eq!(&bytes[32..34], &(-100i16).to_le_bytes());
+    assert_eq!(&bytes[34..36], &(-100i16).to_le_bytes());
+    assert_eq!(h.callback_pcm_read(seq, 1, 31), Err(Error::Invalid));
+    assert_eq!(h.callback_pcm_read(seq + 9, 1, 32), Err(Error::Denied));
+    assert_eq!(h.callback_pcm_read(seq, 0, 32), Err(Error::Invalid));
+
+    let second = queue.peek_pcm_seq();
+    h.commit_callbacks(
+        Vec::new(),
+        Some(PcmSnapshot::new(second, 48_000, 2, 1, 0, &[1, -1]).unwrap()),
+        None,
+        None,
+    )
+    .unwrap();
+    let third = queue.peek_pcm_seq();
+    h.commit_callbacks(
+        Vec::new(),
+        Some(PcmSnapshot::new(third, 48_000, 2, 1, 0, &[2, -2]).unwrap()),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(h.callback_pcm_read(seq, 1, 32), Err(Error::Denied));
+    assert!(h.callback_pcm_read(second, 1, 32).is_ok());
+    assert!(h.callback_pcm_read(third, 1, 32).is_ok());
+}
+
+#[test]
+fn callback_wire_exposes_only_copied_numeric_facts() {
+    fn numeric<T: Copy + Send + Sync + 'static>() {}
+    numeric::<CallbackEvent>();
+    numeric::<ViSnapshot>();
+    numeric::<AiSnapshot>();
+    fn portable<T: Send + Sync + 'static>() {}
+    portable::<CallbackSink>();
+    portable::<PcmSnapshot>();
+    assert_eq!(CALLBACK_EVENT_BYTES, 40);
+    assert_eq!(std::mem::size_of::<CallbackEvent>(), 40);
 }

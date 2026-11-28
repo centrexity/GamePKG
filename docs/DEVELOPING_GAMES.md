@@ -533,13 +533,15 @@ See [Launch options](LAUNCH_OPTIONS.md) for signed renderer defaults, supported 
 ## Fidelity helpers in the native SDK
 
 The GamePKG-owned client adds deterministic helpers for fixed-width vectors,
-J3D/GX state identity, profile and host rasterization, VI/DAC presentation
-events, exact-frame rumble cancellation, and JAudio-style voice, bus, automation
-and event controls. The vector helpers are selected entirely at compile time
-inside the generated Rust/C source: SSE2 or AVX2 on x86 and NEON on AArch64, with
-a fixed scalar fallback elsewhere. Optimized native builds may use
-`target-cpu=native`, but no CPUID query, runtime dispatch table, intrinsic token
-or target-architecture query is visible to guest source. All other fidelity
-helpers are fixed-wire service calls. No game dependency, pointer, shader
-source, native handle or callback pointer is exposed. See
+J3D/GX v1 and v2 state identity, profile, material slots, framebuffers and host
+rasterization, VI/DAC presentation events and real-timing logical callbacks,
+bounded THP read-ahead, guest-supplied font atlases with kerning, exact-frame
+rumble cancellation, and JAudio-style voice, bus, automation and event controls.
+The vector helpers are selected entirely at compile time inside the generated
+Rust/C source: SSE2 or AVX2 on x86 and NEON on AArch64, with a fixed scalar
+fallback elsewhere. Optimized native builds may use `target-cpu=native`, but no
+CPUID query, runtime dispatch table, intrinsic token or target-architecture query
+is visible to guest source. All other fidelity helpers are fixed-wire service
+calls. No game dependency, pointer, shader source, native handle or callback
+pointer is exposed; callbacks are host-invoked logical IDs only. See
 `docs/PORT_SERVICES.md` for exact operations, units, error codes and limits.

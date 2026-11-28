@@ -1337,8 +1337,9 @@ browser samples and desktop rounding at most one level. Interior samples and
 explicit nearest-boundary choices remain; complete scaled-window/platform parity
 is not established by those samples. Existing native/both-browser gameplay/editor/
 file workflows, strict lint, formatting and reference regeneration also pass. Nine procedural themes, image/editor artwork, viewport, fonts/HUD/
-menus/audio and other platforms remain open. Recipe 0.1.36 is source-only; host
-version and published binary/package releases are unchanged.
+menus/audio and other platforms remain open. Recipe 0.1.36 is source-only for
+recording fidelity; the host release adds the versioned 0.1.36 SDK and audited
+native-service compatibility surface.
 
 
 ### Cyber Grid and Aurora Waves

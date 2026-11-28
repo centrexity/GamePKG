@@ -22,6 +22,9 @@ pub struct Desktop {
     recorded: crate::audio_effects::Runtime,
     audio: Option<crate::audio::Player>,
     streams: Option<super::audio_streams::Mixer>,
+    callbacks: CallbackQueue,
+    vi: ViSnapshot,
+    ai: AiSnapshot,
     microphone_allowed: bool,
     capture: Option<(u64, crate::audio::capture::Device)>,
     capture_budget: u64,
@@ -45,6 +48,7 @@ impl Desktop {
             state.adapter.get_info().device_type != wgpu::DeviceType::Cpu,
             "port windows require hardware graphics"
         );
+        let callbacks = CallbackQueue::default();
         let streams = audio
             .as_ref()
             .map(|output| {
@@ -54,6 +58,7 @@ impl Desktop {
                     super::audio_streams::Layout::Stereo
                 };
                 let mixer = super::audio_streams::Mixer::new(layout, 2 * 1024 * 1024);
+                mixer.set_callback_sink(callbacks.sink());
                 let map = (0..layout.channels()).collect::<Vec<_>>();
                 anyhow::ensure!(
                     output.install_port_mixer(mixer.clone(), &map),
@@ -79,6 +84,18 @@ impl Desktop {
             straight_sources: BTreeMap::new(),
             audio,
             streams,
+            callbacks,
+            vi: ViSnapshot {
+                standard: super::timing::VI_NTSC,
+                ..ViSnapshot::default()
+            },
+            ai: AiSnapshot {
+                output_rate_hz: super::audio_streams::MIX_RATE,
+                dac_rate_hz: super::timing::dac_timing(super::timing::VI_NTSC)
+                    .map(|timing| timing.sample_rate)
+                    .unwrap_or(32_028),
+                ..AiSnapshot::default()
+            },
             microphone_allowed: false,
             capture: None,
             capture_budget: 2 * 1024 * 1024,
@@ -122,6 +139,7 @@ impl Desktop {
     ) -> Result<()> {
         let output = self.audio.as_ref().ok_or(Error::Unsupported)?;
         let mixer = super::audio_streams::Mixer::new(layout, budget);
+        mixer.set_callback_sink(self.callbacks.sink());
         if !output.install_port_mixer(mixer.clone(), map) {
             return Err(Error::Unsupported);
         }
@@ -207,6 +225,7 @@ impl Desktop {
         }
         if let Some(frame) = self.pending.take() {
             self.current = Some(frame);
+            self.note_present(false);
             self.clear_native();
         }
         if let Some(frame) = self.pending_native.take() {
@@ -219,6 +238,7 @@ impl Desktop {
                 wgpu::FilterMode::Linear,
             );
             self.current_native = Some((frame, id));
+            self.note_present(true);
         }
         if let Some((_, id)) = &self.current_native {
             ui.painter().image(
@@ -344,6 +364,43 @@ impl Desktop {
         self.straight_cache.finish(straight_count);
         fresh_frame
     }
+    /// Stamp one actually consumed frame at the present site. Field advance
+    /// follows real present cadence, never a guest request; parity is derived
+    /// from the deterministic field number and VI standard.
+    fn note_present(&mut self, native: bool) {
+        let host_ns = CallbackQueue::host_ns();
+        let cadence = super::timing::vi_cadence(self.vi.standard)
+            .unwrap_or_else(|| super::timing::vi_cadence(super::timing::VI_NTSC).unwrap());
+        let advance = if self.vi.present_ns == 0 {
+            1
+        } else {
+            (host_ns.saturating_sub(self.vi.present_ns) / cadence.period_ns).max(1)
+        };
+        let present_field = self.vi.present_field.saturating_add(advance);
+        let parity = if cadence.fields_per_frame > 1 {
+            (present_field & 1) as u32
+        } else {
+            0
+        };
+        let source_flags = u32::from(native) | (u32::from(!native) << 1);
+        self.vi = ViSnapshot {
+            present_field,
+            parity,
+            standard: cadence.standard,
+            present_ns: host_ns,
+            source_flags,
+        };
+        let event = CallbackEvent {
+            kind: callbacks::KIND_VI,
+            logical_id: 0,
+            seq: 0,
+            host_ns,
+            field_or_sample: present_field,
+            value0: parity,
+            value1: source_flags,
+        };
+        let _ = self.callbacks.try_push(event);
+    }
     fn clear_native(&mut self) {
         if let Some((_, id)) = self.current_native.take() {
             self.state.renderer.write().free_texture(&id);
@@ -433,6 +490,24 @@ impl Backend for Desktop {
     }
     fn audio_streams(&self) -> Option<super::audio_streams::Mixer> {
         self.streams.clone()
+    }
+    fn callback_sink(&self) -> Option<CallbackSink> {
+        Some(self.callbacks.sink())
+    }
+    fn host_vi_state(&self) -> Option<ViSnapshot> {
+        Some(self.vi)
+    }
+    fn host_ai_state(&self) -> Option<AiSnapshot> {
+        let mut snapshot = self.ai;
+        if let Some(streams) = &self.streams {
+            let (rate, running, mixed, consumed) = streams.timing_status();
+            snapshot.output_rate_hz = rate;
+            snapshot.running_streams = running;
+            snapshot.mixed_frames = mixed;
+            snapshot.consumed_samples = consumed;
+            snapshot.flags = u32::from(running != 0);
+        }
+        Some(snapshot)
     }
     fn graphics(&mut self, operation: u32, request: &[u8], capacity: usize) -> Result<Vec<u8>> {
         if matches!(operation, 105 | 109)

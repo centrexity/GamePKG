@@ -8,13 +8,36 @@ use gamepkg::port_host::{admission::CheckedSources, preparation};
 
 #[cfg(target_os = "linux")]
 fn assert_port_object_receipts(receipt: &preparation::ExecutableReceipt) {
+    assert_eq!(receipt.format, preparation::RECEIPT_FORMAT);
+    assert_eq!(receipt.format, 3);
     assert!(receipt
         .arguments
         .iter()
         .any(|arg| arg == "codegen-units=64"));
+    assert!(receipt.arguments.iter().any(|arg| arg == "lto=off"));
+    assert!(receipt
+        .arguments
+        .iter()
+        .any(|arg| arg == "embed-bitcode=no"));
+    assert!(receipt
+        .optimized_arguments
+        .iter()
+        .any(|arg| arg == "lto=fat"));
+    assert!(receipt
+        .optimized_arguments
+        .iter()
+        .any(|arg| arg == "embed-bitcode=yes"));
+    assert!(receipt
+        .optimized_arguments
+        .iter()
+        .any(|arg| arg == "codegen-units=1"));
     let audited = &receipt.game.objects;
     assert!((2..=64).contains(&audited.len()));
     assert_eq!(audited.len(), receipt.raw_objects.len());
+    // Pass 2 always rebuilds the whole reviewed crate as one LTO object.
+    assert_eq!(receipt.optimized_objects.len(), 1);
+    assert_eq!(receipt.optimized_objects[0].name, "game-0000.o");
+    assert_eq!(receipt.optimized_objects[0].sha256.len(), 64);
     for (index, (object, raw)) in audited.iter().zip(&receipt.raw_objects).enumerate() {
         assert_eq!(object.name, format!("game-{index:04}.o"));
         assert_eq!(raw.name, object.name);
@@ -508,10 +531,23 @@ fn separately_optimized_rust_objects_link_only_after_audit_and_bind_final_receip
             preparation::build(root.path(), &sources, &plan, vec![], vec!["ab".repeat(32)])
                 .unwrap();
         let receipt = artifact.receipt();
+        assert_eq!(receipt.format, 3);
         assert_eq!(receipt.game.source_kit, sources.identity());
         assert_eq!(receipt.game.sdk, gamepkg::port_host::build_identity());
         assert_eq!(receipt.plan, plan);
         assert_eq!(receipt.raw_objects.len(), receipt.game.objects.len());
+        assert_eq!(receipt.optimized_objects.len(), receipt.game.objects.len());
+        assert!(receipt.arguments.iter().any(|x| x == "lto=off"));
+        assert!(receipt.arguments.iter().any(|x| x == "embed-bitcode=no"));
+        assert!(receipt.optimized_arguments.iter().any(|x| x == "lto=fat"));
+        assert!(receipt
+            .optimized_arguments
+            .iter()
+            .any(|x| x == "embed-bitcode=yes"));
+        assert!(receipt
+            .optimized_arguments
+            .iter()
+            .any(|x| x == "codegen-units=1"));
         assert_eq!(
             receipt.object_normalization,
             preparation::ObjectNormalization::None
@@ -841,10 +877,16 @@ fn multiple_codegen_objects_are_all_audited_linked_and_bound_in_receipts() {
             .arguments
             .iter()
             .any(|arg| arg == "codegen-units=64"));
+        assert_eq!(receipt.format, 3);
         assert_eq!(receipt.game.source_kit, sources.identity());
         assert_eq!(receipt.game.sdk, gamepkg::port_host::build_identity());
         assert_eq!(receipt.plan, plan);
         assert_eq!(receipt.raw_objects.len(), receipt.game.objects.len());
+        assert_eq!(receipt.optimized_objects.len(), 1);
+        assert!(receipt
+            .optimized_arguments
+            .iter()
+            .any(|arg| arg == "lto=fat"));
         if matches!(target, Target::Windows64 | Target::Windows32) {
             assert_eq!(
                 receipt.object_normalization,

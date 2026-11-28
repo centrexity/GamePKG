@@ -219,6 +219,9 @@ pub struct Graphics {
     templates: Vec<std::sync::Arc<variants::Template>>,
     variants: BTreeMap<u64, variants::Variant>,
     j3d_states: BTreeMap<[u8; 32], Vec<u8>>,
+    j3d_materials: BTreeMap<u64, j3d::StateV2>,
+    j3d_material_ids: BTreeMap<[u8; 32], u64>,
+    j3d_framebuffers: BTreeMap<u64, j3d::FramebufferV2>,
     preparing: std::sync::Arc<std::sync::atomic::AtomicBool>,
     wake: std::sync::Arc<dyn Fn() + Send + Sync>,
 }
@@ -465,6 +468,9 @@ impl Graphics {
             templates,
             variants: BTreeMap::new(),
             j3d_states: BTreeMap::new(),
+            j3d_materials: BTreeMap::new(),
+            j3d_material_ids: BTreeMap::new(),
+            j3d_framebuffers: BTreeMap::new(),
             preparing: Default::default(),
             wake: std::sync::Arc::new(|| {}),
         })
@@ -473,15 +479,24 @@ impl Graphics {
         &self.pipeline_hashes
     }
     fn reserve(&self, n: u64) -> Result<()> {
-        if self.buffers.len()
-            + self.textures.len()
-            + self.queries.len()
-            + self.retired.len()
-            + self.depths.len()
-            + self.sampler_ids.len()
-            + self.readbacks.len()
-            + self.variants.len()
-            >= MAX_GPU_HANDLES
+        self.reserve_with(n, 0)
+    }
+
+    fn reserve_with(&self, n: u64, extra_handles: usize) -> Result<()> {
+        let handles = self
+            .buffers
+            .len()
+            .saturating_add(self.textures.len())
+            .saturating_add(self.queries.len())
+            .saturating_add(self.retired.len())
+            .saturating_add(self.depths.len())
+            .saturating_add(self.sampler_ids.len())
+            .saturating_add(self.readbacks.len())
+            .saturating_add(self.variants.len())
+            .saturating_add(self.j3d_materials.len())
+            .saturating_add(self.j3d_framebuffers.len())
+            .saturating_add(extra_handles);
+        if handles >= MAX_GPU_HANDLES
             || n > self.budget.saturating_sub(self.used).saturating_sub(
                 self.presentations
                     .load(std::sync::atomic::Ordering::Relaxed),
@@ -491,6 +506,284 @@ impl Graphics {
         } else {
             Ok(())
         }
+    }
+
+    fn j3d_v2_call(&mut self, op: u32, bytes: &[u8], capacity: usize) -> Result<Vec<u8>> {
+        let mut r = Reader(bytes);
+        match op {
+            177 => self.j3d_material_identity_v2(&mut r, capacity),
+            178 => self.j3d_material_create(&mut r, capacity),
+            179 => self.j3d_material_recall(&mut r, capacity),
+            180 => self.j3d_material_release(&mut r),
+            181 => self.j3d_framebuffer_create(&mut r, capacity),
+            182 => self.j3d_framebuffer_clear(&mut r),
+            183 => self.j3d_raster_v2(&mut r, capacity),
+            184 => self.j3d_profile_v2(&mut r, capacity),
+            _ => Err(Error::Unsupported),
+        }
+    }
+
+    fn j3d_material_identity_v2(&mut self, r: &mut Reader<'_>, capacity: usize) -> Result<Vec<u8>> {
+        let template = r.u32()? as usize;
+        let version = r.u32()?;
+        let mut words = [0u32; j3d::STATE_V2_WORDS];
+        for word in &mut words {
+            *word = r.u32()?;
+        }
+        r.end()?;
+        if version != 2 || capacity < 32 {
+            return Err(Error::Invalid);
+        }
+        let identity = self
+            .templates
+            .get(template)
+            .map(|value| value.identity.clone())
+            .ok_or(Error::Invalid)?;
+        let mut raw = Vec::with_capacity(j3d::STATE_V2_BYTES);
+        for word in words {
+            raw.extend_from_slice(&word.to_le_bytes());
+        }
+        let state = j3d::StateV2::parse_v2(&mut Reader(&raw))?;
+        let hash = state.variant_v2(&identity, self.samples)?;
+        if self.j3d_states.len() >= 4096 && !self.j3d_states.contains_key(&hash) {
+            return Err(Error::Busy);
+        }
+        self.j3d_states.insert(hash, state.canonical_v2());
+        Ok(hash.to_vec())
+    }
+
+    fn j3d_material_create(&mut self, r: &mut Reader<'_>, capacity: usize) -> Result<Vec<u8>> {
+        let hash: [u8; 32] = r.take(32)?.try_into().map_err(|_| Error::Invalid)?;
+        r.end()?;
+        if capacity < 8 {
+            return Err(Error::Invalid);
+        }
+        if let Some(id) = self.j3d_material_ids.get(&hash) {
+            return Ok(id.to_le_bytes().to_vec());
+        }
+        let canonical = self.j3d_states.get(&hash).cloned().ok_or(Error::Denied)?;
+        let state = j3d::StateV2::parse_v2(&mut Reader(&canonical))?;
+        if self.j3d_materials.len() >= j3d::MAX_J3D_MATERIALS {
+            return Err(Error::Busy);
+        }
+        let cost = j3d::STATE_V2_BYTES as u64 + 64;
+        self.reserve_with(cost, 1)?;
+        let id = identifier()?;
+        self.used += cost;
+        self.j3d_material_ids.insert(hash, id);
+        self.j3d_materials.insert(id, state);
+        Ok(id.to_le_bytes().to_vec())
+    }
+
+    fn j3d_material_recall(&mut self, r: &mut Reader<'_>, capacity: usize) -> Result<Vec<u8>> {
+        let id = r.u64()?;
+        r.end()?;
+        if capacity < 32 + j3d::STATE_V2_BYTES {
+            return Err(Error::Invalid);
+        }
+        let state = self.j3d_materials.get(&id).ok_or(Error::Denied)?;
+        let hash = self
+            .j3d_material_ids
+            .iter()
+            .find_map(|(hash, material)| (*material == id).then_some(*hash))
+            .ok_or(Error::Failed)?;
+        let mut out = hash.to_vec();
+        out.extend_from_slice(&state.canonical_v2());
+        Ok(out)
+    }
+
+    fn j3d_material_release(&mut self, r: &mut Reader<'_>) -> Result<Vec<u8>> {
+        let id = r.u64()?;
+        r.end()?;
+        if self.j3d_materials.remove(&id).is_none() {
+            return Err(Error::Denied);
+        }
+        self.j3d_material_ids.retain(|_, material| *material != id);
+        let cost = j3d::STATE_V2_BYTES as u64 + 64;
+        self.used = self.used.saturating_sub(cost);
+        Ok(Vec::new())
+    }
+
+    fn j3d_framebuffer_create(&mut self, r: &mut Reader<'_>, capacity: usize) -> Result<Vec<u8>> {
+        let width = r.u32()?;
+        let height = r.u32()?;
+        let format = r.u32()?;
+        r.end()?;
+        if capacity < 8
+            || width == 0
+            || height == 0
+            || width > j3d::MAX_J3D_FRAMEBUFFER_DIMENSION
+            || height > j3d::MAX_J3D_FRAMEBUFFER_DIMENSION
+            || format > 2
+        {
+            return Err(Error::Invalid);
+        }
+        if self.j3d_framebuffers.len() >= j3d::MAX_J3D_FRAMEBUFFERS {
+            return Err(Error::Busy);
+        }
+        let pixels = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or(Error::Invalid)?;
+        let cost = (pixels as u64)
+            .checked_mul(9)
+            .and_then(|n| n.checked_add(64))
+            .ok_or(Error::Invalid)?;
+        self.reserve_with(cost, 1)?;
+        let id = identifier()?;
+        self.j3d_framebuffers.insert(
+            id,
+            j3d::FramebufferV2 {
+                width,
+                height,
+                format,
+                rgba: vec![0; pixels * 4],
+                depth: vec![1.0; pixels],
+                stencil: vec![0; pixels],
+            },
+        );
+        self.used += cost;
+        Ok(id.to_le_bytes().to_vec())
+    }
+
+    fn j3d_framebuffer_clear(&mut self, r: &mut Reader<'_>) -> Result<Vec<u8>> {
+        let fb = r.u64()?;
+        let flags = r.u32()?;
+        let rgba = r.u32()?.to_le_bytes();
+        let depth = f32::from_bits(r.u32()?);
+        let stencil = r.u32()?;
+        r.end()?;
+        if flags & !0x7 != 0 || !depth.is_finite() || stencil > 255 {
+            return Err(Error::Invalid);
+        }
+        let framebuffer = self.j3d_framebuffers.get_mut(&fb).ok_or(Error::Denied)?;
+        if flags & 1 != 0 {
+            for px in framebuffer.rgba.chunks_exact_mut(4) {
+                px.copy_from_slice(&rgba);
+            }
+        }
+        if flags & 2 != 0 {
+            framebuffer.depth.fill(depth);
+        }
+        if flags & 4 != 0 {
+            framebuffer.stencil.fill(stencil as u8);
+        }
+        Ok(Vec::new())
+    }
+
+    fn j3d_profile_v2(&mut self, r: &mut Reader<'_>, capacity: usize) -> Result<Vec<u8>> {
+        let id = r.u64()?;
+        r.end()?;
+        if capacity < j3d::STATE_V2_PROFILE_BYTES {
+            return Err(Error::Invalid);
+        }
+        let state = self.j3d_materials.get(&id).ok_or(Error::Denied)?;
+        Ok(state.profile_v2().to_vec())
+    }
+
+    fn j3d_raster_v2(&mut self, r: &mut Reader<'_>, capacity: usize) -> Result<Vec<u8>> {
+        let material = r.u64()?;
+        let framebuffer = r.u64()?;
+        let triangle_count = r.u32()? as usize;
+        let texture_count = r.u32()? as usize;
+        let reply_mask = r.u32()?;
+        if triangle_count > 512 || texture_count > 8 || reply_mask & !0x7 != 0 {
+            return Err(Error::Invalid);
+        }
+        let mut triangles = Vec::with_capacity(triangle_count);
+        for _ in 0..triangle_count {
+            let mut triangle = [j3d::VertexV2::default(); 3];
+            for vertex in &mut triangle {
+                let mut fields = [0u32; 11];
+                for field in &mut fields {
+                    *field = r.u32()?;
+                }
+                for bits in &fields[..9] {
+                    if !f32::from_bits(*bits).is_finite() {
+                        return Err(Error::Invalid);
+                    }
+                }
+                let w = f32::from_bits(fields[3]);
+                if w <= 0.0 {
+                    return Err(Error::Invalid);
+                }
+                *vertex = j3d::VertexV2 {
+                    x: f32::from_bits(fields[0]),
+                    y: f32::from_bits(fields[1]),
+                    z: f32::from_bits(fields[2]),
+                    w,
+                    uv: [f32::from_bits(fields[4]), f32::from_bits(fields[5])],
+                    lod: f32::from_bits(fields[6]),
+                    ndl: f32::from_bits(fields[7]),
+                    fog: f32::from_bits(fields[8]),
+                    color: fields[9].to_le_bytes(),
+                    nbt: j3d::packed_nbt(fields[10]),
+                };
+            }
+            triangles.push(triangle);
+        }
+        let mut textures = Vec::with_capacity(texture_count);
+        for _ in 0..texture_count {
+            let mut base = [[0u8; 4]; 16];
+            for texel in &mut base {
+                *texel = r.take(4)?.try_into().unwrap();
+            }
+            let mut mip1 = [[0u8; 4]; 4];
+            for texel in &mut mip1 {
+                *texel = r.take(4)?.try_into().unwrap();
+            }
+            let mip2 = r.take(4)?.try_into().unwrap();
+            let tlut_format = r.u32()?;
+            let tlut_len = r.u32()? as usize;
+            if tlut_format > 3 {
+                return Err(Error::Invalid);
+            }
+            if tlut_format == 0 {
+                if tlut_len != 0 {
+                    return Err(Error::Invalid);
+                }
+            } else if tlut_len != 512 {
+                return Err(Error::Invalid);
+            }
+            let tlut = r.take(tlut_len)?.to_vec();
+            textures.push(j3d::TextureV2 {
+                base,
+                mip1,
+                mip2,
+                tlut_format,
+                tlut,
+            });
+        }
+        r.end()?;
+        let state = self
+            .j3d_materials
+            .get(&material)
+            .cloned()
+            .ok_or(Error::Denied)?;
+        let fb = self
+            .j3d_framebuffers
+            .get_mut(&framebuffer)
+            .ok_or(Error::Denied)?;
+        let mut out = Vec::new();
+        let pixels = (fb.width as usize) * (fb.height as usize);
+        let need = ((reply_mask & 1 != 0) as usize * pixels * 4)
+            + ((reply_mask & 2 != 0) as usize * pixels * 4)
+            + ((reply_mask & 4 != 0) as usize * pixels);
+        if capacity < need {
+            return Err(Error::Invalid);
+        }
+        j3d::rasterize_v2(&state, fb, &triangles, &textures)?;
+        if reply_mask & 1 != 0 {
+            out.extend_from_slice(&fb.rgba);
+        }
+        if reply_mask & 2 != 0 {
+            for depth in &fb.depth {
+                out.extend_from_slice(&depth.to_le_bytes());
+            }
+        }
+        if reply_mask & 4 != 0 {
+            out.extend_from_slice(&fb.stencil);
+        }
+        Ok(out)
     }
     /// Validate and identify a host-reviewed J3D/GX state. The returned digest
     /// is a stable variant identity for the signed template, sample count and
@@ -632,6 +925,9 @@ impl Graphics {
         }
         if (175..=176).contains(&operation) {
             return self.j3d_raster_call(operation, request, capacity);
+        }
+        if (177..=184).contains(&operation) {
+            return self.j3d_v2_call(operation, request, capacity);
         }
         if (127..=128).contains(&operation) {
             return self.variant_call(operation, request, capacity);

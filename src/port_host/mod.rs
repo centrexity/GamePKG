@@ -4,6 +4,7 @@ pub mod admission;
 pub mod audio_streams;
 pub mod audit;
 pub mod broker;
+mod callbacks;
 pub mod capture;
 #[cfg(any(target_os = "linux", windows))]
 mod coff_exclusions;
@@ -15,6 +16,7 @@ pub mod controllers;
 pub mod desktop;
 pub mod diagnostics;
 mod filesystem;
+mod font_atlas;
 #[cfg(feature = "gui")]
 pub mod graphics;
 mod jaudio;
@@ -40,6 +42,7 @@ mod protocol;
 mod sdk_source;
 #[cfg(test)]
 mod tests;
+mod thp;
 pub mod timing;
 pub mod video;
 #[cfg(feature = "gui")]
@@ -51,6 +54,12 @@ use gamepkg_native_input::Service as Input;
 #[cfg(all(feature = "gui", target_os = "linux", target_arch = "x86_64"))]
 mod tick_picker;
 mod tick_services;
+pub use callbacks::{
+    AiSnapshot, CallbackEvent, CallbackQueue, CallbackSink, PcmSnapshot, StagedCallbacks,
+    ViSnapshot, CALLBACK_EVENT_BYTES, FIRST_OPCODE, KIND_AI, KIND_DAC, KIND_SUBFRAME, KIND_VI,
+    LAST_OPCODE, MAX_DAC_FRAMES, OP_CALLBACK_CAPABILITIES, OP_CALLBACK_DRAIN, OP_CALLBACK_PCM_READ,
+    OP_CALLBACK_REGISTER, OP_HOST_AI_STATE, OP_HOST_VI_STATE,
+};
 pub use media::{Backend, Draw, Frame, Image, WindowCommand, WindowState};
 pub use protocol::{serve, ABI, MAX_MESSAGE};
 /// The launcher stages these audited bindings after checking game source;
@@ -79,8 +88,12 @@ pub fn build_identity() -> String {
         include_str!("filesystem/windows_replace.rs"),
         include_str!("media.rs"),
         include_str!("audio_streams.rs"),
+        include_str!("callbacks.rs"),
         include_str!("jaudio.rs"),
         include_str!("presentation.rs"),
+        include_str!("video.rs"),
+        include_str!("thp.rs"),
+        include_str!("font_atlas.rs"),
         include_str!("capture.rs"),
         include_str!("diagnostics.rs"),
         include_str!("../audio/capture.rs"),
@@ -213,17 +226,34 @@ pub struct Session<B: Backend> {
     /// Last accepted exact frame number for each logical player.
     rumble_frames: [Option<u64>; 4],
     tick: Option<tick_services::Services>,
+    callbacks: CallbackQueue,
+    /// One logical u32 ID per callback kind. IDs are globally unique within
+    /// the session; zero is never registered.
+    callback_ids: [Option<u32>; 5],
+    /// Host facts committed transactionally with callback batches. Live
+    /// backends may supply more recent snapshots.
+    host_vi: Option<ViSnapshot>,
+    host_ai: Option<AiSnapshot>,
+    /// Bounded host-owned read-ahead workers. Chunk handles never escape.
+    thp_streams: thp::Streams,
+    /// Host-copied guest atlases with bounds-checked metrics and kerning.
+    font_atlases: font_atlas::Atlases,
 }
 impl<B: Backend> Session<B> {
     pub fn new(permissions: Permissions, backend: B) -> Self {
         let streams = backend.audio_streams();
+        let callbacks = backend.callback_sink().unwrap_or_default();
+        let files = Arc::new(std::sync::Mutex::new(filesystem::Files::default()));
+        let reader: Arc<dyn thp::ReaderFactory> =
+            Arc::new(thp::FilesReaderFactory::new(files.clone()));
+        let thp_streams = thp::Streams::new(reader);
         Self {
             network: Arc::new(std::sync::Mutex::new(crate::network::Service::new(
                 permissions.clone(),
             ))),
             permissions,
             backend,
-            files: Arc::new(std::sync::Mutex::new(filesystem::Files::default())),
+            files,
             input: Input::new(),
             images: BTreeMap::new(),
             image_bytes: 0,
@@ -238,6 +268,12 @@ impl<B: Backend> Session<B> {
             presentation: presentation::Presentation::default(),
             rumble_frames: [None; 4],
             tick: None,
+            callbacks,
+            callback_ids: [None; 5],
+            host_vi: None,
+            host_ai: None,
+            thp_streams,
+            font_atlases: font_atlas::Atlases::default(),
         }
     }
     /// Host-only capability grant. Paths never cross the game-facing protocol.
@@ -314,6 +350,165 @@ impl<B: Backend> Session<B> {
     pub fn diagnostic_summary(&self) -> String {
         self.diagnostics.summary()
     }
+
+    /// Host-only registration of a logical callback ID. Opcode 185 is wired
+    /// later by the main agent; guests never supply pointers or handles.
+    ///
+    /// `kind` must be 1 (VI retrace), 2 (DAC mix), 3 (AI/DSP mix) or 4
+    /// (subframe). `logical_id` must be nonzero and globally unique in this
+    /// session: an ID already registered for a different kind is rejected with
+    /// `Busy`. Re-registering the same `(kind, logical_id)` is idempotent.
+    pub fn register_callback(&mut self, kind: u32, logical_id: u32) -> Result<()> {
+        if !(callbacks::KIND_VI..=callbacks::KIND_SUBFRAME).contains(&kind) || logical_id == 0 {
+            return Err(Error::Invalid);
+        }
+        if self
+            .callback_ids
+            .iter()
+            .enumerate()
+            .any(|(other, registered)| other != kind as usize && *registered == Some(logical_id))
+        {
+            return Err(Error::Busy);
+        }
+        self.callback_ids[kind as usize] = Some(logical_id);
+        Ok(())
+    }
+
+    /// Opcode 186 reply: `supported_mask u32, active_mask u32,
+    /// max_dac_frames u32, reserved u32`. `reserved` bit 0 reports queue
+    /// overflow; all other bits are zero.
+    pub fn callback_capabilities(&self) -> [u8; 16] {
+        let mut active = 0u32;
+        for kind in callbacks::KIND_VI..=callbacks::KIND_SUBFRAME {
+            if self.callback_ids[kind as usize].is_some() {
+                active |= 1 << kind;
+            }
+        }
+        let reserved = u32::from(self.callbacks.overflowed());
+        [
+            callbacks::supported_mask().to_le_bytes(),
+            active.to_le_bytes(),
+            MAX_DAC_FRAMES.to_le_bytes(),
+            reserved.to_le_bytes(),
+        ]
+        .concat()
+        .try_into()
+        .unwrap()
+    }
+
+    /// Opcode 187 reply: `present_field u64, parity u32, standard u32,
+    /// present_ns u64, source_flags u32, reserved u32`.
+    pub fn host_vi_state(&self) -> [u8; 32] {
+        let mut snapshot = self
+            .host_vi
+            .or_else(|| self.backend.host_vi_state())
+            .unwrap_or_default();
+        if snapshot.standard == 0 {
+            snapshot.standard = self.vi_cadence.standard;
+        }
+        let mut reply = Vec::with_capacity(32);
+        reply.extend_from_slice(&snapshot.present_field.to_le_bytes());
+        reply.extend_from_slice(&snapshot.parity.to_le_bytes());
+        reply.extend_from_slice(&snapshot.standard.to_le_bytes());
+        reply.extend_from_slice(&snapshot.present_ns.to_le_bytes());
+        reply.extend_from_slice(&snapshot.source_flags.to_le_bytes());
+        reply.extend_from_slice(&0u32.to_le_bytes());
+        reply.try_into().unwrap()
+    }
+
+    /// Opcode 188 reply: `output_rate_hz u32, dac_rate_hz u32,
+    /// running_streams u32, flags u32, mixed_frames u64, consumed_samples u64`.
+    pub fn host_ai_state(&self) -> [u8; 32] {
+        let mut snapshot = self
+            .host_ai
+            .or_else(|| self.backend.host_ai_state())
+            .unwrap_or_default();
+        if snapshot.dac_rate_hz == 0 {
+            snapshot.dac_rate_hz = timing::dac_timing(self.vi_cadence.standard)
+                .map(|timing| timing.sample_rate)
+                .unwrap_or(32_028);
+        }
+        let mut reply = Vec::with_capacity(32);
+        reply.extend_from_slice(&snapshot.output_rate_hz.to_le_bytes());
+        reply.extend_from_slice(&snapshot.dac_rate_hz.to_le_bytes());
+        reply.extend_from_slice(&snapshot.running_streams.to_le_bytes());
+        reply.extend_from_slice(&snapshot.flags.to_le_bytes());
+        reply.extend_from_slice(&snapshot.mixed_frames.to_le_bytes());
+        reply.extend_from_slice(&snapshot.consumed_samples.to_le_bytes());
+        reply.try_into().unwrap()
+    }
+
+    /// Host-derived VI field and DAC sample cursor for THP read-ahead headers.
+    pub(super) fn thp_timing(&self) -> (u64, u64) {
+        let vi = self.host_vi_state();
+        let ai = self.host_ai_state();
+        let field = u64::from_le_bytes(vi[..8].try_into().unwrap());
+        let dac_sample = u64::from_le_bytes(ai[24..32].try_into().unwrap());
+        (field, dac_sample)
+    }
+
+    /// Opcode 189 reply: zero or more fixed 40-byte records. `capacity` is a
+    /// byte budget; insufficient capacity or `max_records == 0` is rejected
+    /// before any record is removed. Kinds with no registered logical ID are
+    /// consumed but not exposed. VI precedes DAC/AI at equal logical time.
+    pub fn callback_drain(&mut self, max_records: u32, capacity: usize) -> Result<Vec<u8>> {
+        if max_records == 0 || capacity < CALLBACK_EVENT_BYTES {
+            return Err(Error::Invalid);
+        }
+        let limit = (capacity / CALLBACK_EVENT_BYTES).min(max_records as usize);
+        let ids = self.callback_ids;
+        let records = self
+            .callbacks
+            .drain_resolved(limit, |kind| ids.get(kind as usize).copied().flatten());
+        let mut reply = Vec::with_capacity(records.len() * CALLBACK_EVENT_BYTES);
+        for record in records {
+            reply.extend_from_slice(&record);
+        }
+        Ok(reply)
+    }
+
+    /// Opcode 190 reply: 28-byte header `{seq u64, sample_rate u32,
+    /// channels u32, frames u32, flags u32, reserved u32}` followed by
+    /// interleaved stereo PCM16LE. Unknown/expired sequence is `Denied`.
+    pub fn callback_pcm_read(&self, seq: u32, max_frames: u32, capacity: usize) -> Result<Vec<u8>> {
+        if !(1..=MAX_DAC_FRAMES).contains(&max_frames) {
+            return Err(Error::Invalid);
+        }
+        let needed = 28usize
+            .checked_add((max_frames as usize).checked_mul(4).ok_or(Error::Busy)?)
+            .ok_or(Error::Busy)?;
+        if capacity < needed {
+            return Err(Error::Invalid);
+        }
+        self.callbacks.pcm_read(seq, max_frames)
+    }
+
+    /// Host-only overflow acknowledgement for the capability bit.
+    pub fn callback_overflow(&self) -> bool {
+        self.callbacks.overflowed()
+    }
+
+    /// Stage host facts and callback events locally, precheck capacity, then
+    /// commit queue/PCM state and session-visible snapshots only as one batch.
+    /// A refused commit leaves the queue, PCM store and session counters intact.
+    pub fn commit_callbacks(
+        &mut self,
+        events: Vec<CallbackEvent>,
+        pcm: Option<PcmSnapshot>,
+        vi: Option<ViSnapshot>,
+        ai: Option<AiSnapshot>,
+    ) -> Result<()> {
+        let staged = self.callbacks.stage(events, pcm)?;
+        self.callbacks.commit(staged)?;
+        if let Some(vi) = vi {
+            self.host_vi = Some(vi);
+        }
+        if let Some(ai) = ai {
+            self.host_ai = Some(ai);
+        }
+        Ok(())
+    }
+
     pub fn backend(&mut self) -> &mut B {
         &mut self.backend
     }

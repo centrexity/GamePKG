@@ -64,6 +64,74 @@ fn run() -> Result<(), i32> {
         let _ = gamepkg::jaudio_notify(1, 0, 32028);
         let _ = gamepkg::jaudio_disc_stream(false, 1);
         let _ = gamepkg::jaudio_events();
+        let v2_state = [0u32; 226];
+        let _ = gamepkg::j3d_material_identity_v2(0, &v2_state);
+        let _ = gamepkg::j3d_material_create(&identity);
+        let _ = gamepkg::j3d_material_recall(1);
+        let _ = gamepkg::j3d_material_release(1);
+        let _ = gamepkg::j3d_framebuffer_create(1, 1, 0);
+        let _ = gamepkg::j3d_framebuffer_clear(1, 7, 0xffffffff, 1.0, 0);
+        let v2_vertex = gamepkg::J3DVertexV2 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 1.0,
+            u: 0.0,
+            v: 0.0,
+            lod: 0.0,
+            ndl: 1.0,
+            fog: 0.0,
+            color: 0xffffffff,
+            nbt: 0,
+        };
+        let v2_texture = gamepkg::J3DTextureV2 {
+            base: [0; 64],
+            mip1: [0; 16],
+            mip2: [0; 4],
+            tlut_format: 0,
+            tlut: Vec::new(),
+        };
+        let _ = gamepkg::j3d_raster_v2(1, 2, &[[v2_vertex; 3]], &[v2_texture], 7, 9);
+        let _ = gamepkg::j3d_profile_v2(1);
+        let _ = gamepkg::callback_register(1, 1);
+        let _ = gamepkg::callback_capabilities();
+        let _ = gamepkg::host_vi_state();
+        let _ = gamepkg::host_ai_state();
+        let _ = gamepkg::callback_drain(1, 40);
+        let _ = gamepkg::callback_pcm_read(1, 1, 32);
+        let _ = gamepkg::thp_read_stream_create(1, 0, 1, 512, 2, "clip.thp");
+        let _ = gamepkg::thp_read_chunk(1, 512, 556);
+        let _ = gamepkg::thp_read_status(1);
+        let _ = gamepkg::thp_read_release(1);
+        let font_rgba = [0u8; 4];
+        let font_glyphs = [gamepkg::FontGlyphRecord {
+            codepoint: 65,
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+            advance: 1,
+            bearing_x: 0,
+            bearing_y: 0,
+        }];
+        let font_kerns = [gamepkg::FontKernRecord {
+            first: 65,
+            second: 66,
+            offset: -1,
+        }];
+        let atlas = gamepkg::FontAtlas {
+            width: 1,
+            height: 1,
+            flags: 0,
+            reserved: 0,
+            rgba: &font_rgba,
+            glyphs: &font_glyphs,
+            kerns: &font_kerns,
+        };
+        let _ = gamepkg::font_atlas_create(&atlas);
+        let _ = gamepkg::font_atlas_glyph(1, 65, 0, 28);
+        let _ = gamepkg::font_atlas_measure(1, &[65, 66], 1);
+        let _ = gamepkg::font_atlas_release(1);
     }
     Ok(())
 }

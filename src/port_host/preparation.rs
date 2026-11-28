@@ -1,5 +1,8 @@
 //! Source-checked native service builds. No legacy engine, Cargo hook, game
-//! library or post-audit LTO enters this path. This does not enable a profile.
+//! library or post-audit LTO enters this path. Game source is compiled twice:
+//! pass 1 seals individually audited objects with LTO off, and only after that
+//! audit may an identical-source pass 2 emit the objects used for linking.
+//! This does not enable a profile.
 use super::admission::{AuditedStage, CheckedSources, ObjectHash, Receipt, MAX_WORKER_FILE_BYTES};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -290,9 +293,42 @@ impl Plan {
         .collect()
     }
 }
-/// Bumped when a required signed receipt field changes. Older receipts omit
-/// `source` and are rejected before any native binary is allowed to run.
-pub const RECEIPT_FORMAT: u32 = 2;
+
+/// Pass 2 changes only the three reviewed compiler flags. Target, panic,
+/// optimization level, target CPU and every other argument stay byte-for-byte
+/// identical to the audited pass-1 compilation of the same source tree.
+fn optimized_arguments(plan: &Plan) -> Result<Vec<OsString>> {
+    let mut replaced = [false; 3];
+    let arguments = plan
+        .arguments()
+        .into_iter()
+        .map(|argument| match argument.to_str() {
+            Some("lto=off") => {
+                replaced[0] = true;
+                "lto=fat".into()
+            }
+            Some("embed-bitcode=no") => {
+                replaced[1] = true;
+                "embed-bitcode=yes".into()
+            }
+            Some(value) if value.starts_with("codegen-units=") => {
+                replaced[2] = true;
+                "codegen-units=1".into()
+            }
+            _ => argument,
+        })
+        .collect();
+    ensure!(
+        replaced.iter().all(|found| *found),
+        "reviewed pass-1 compiler arguments changed"
+    );
+    Ok(arguments)
+}
+
+/// Bumped when a required signed receipt field changes. Format 3 binds the
+/// identical-source optimized pass. Older receipts omit `source` or the
+/// optimized pass fields and are rejected before any native binary can run.
+pub const RECEIPT_FORMAT: u32 = 3;
 
 /// Signed attestation that build admission scanned and accepted the exact
 /// installed package bytes whose native executable is being launched.
@@ -319,6 +355,28 @@ impl SourceAttestation {
     }
 }
 
+fn lowercase_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+/// Read `-C key=value` or the explicit `--target value` from a stored receipt.
+fn compiler_setting<'a>(arguments: &'a [String], key: &str) -> Option<&'a str> {
+    if key == "target" {
+        return arguments
+            .windows(2)
+            .find(|pair| pair[0] == "--target")
+            .map(|pair| pair[1].as_str());
+    }
+    let prefix = format!("{key}=");
+    arguments
+        .windows(2)
+        .find(|pair| pair[0] == "-C" && pair[1].starts_with(&prefix))
+        .map(|pair| &pair[1][prefix.len()..])
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutableReceipt {
@@ -328,6 +386,7 @@ pub struct ExecutableReceipt {
     pub cpu: String,
     pub toolchain: String,
     pub arguments: Vec<String>,
+    pub optimized_arguments: Vec<String>,
     pub runtime: String,
     pub shader_preparation: Vec<String>,
     pub binary: String,
@@ -336,6 +395,7 @@ pub struct ExecutableReceipt {
     pub bootstrap: Bootstrap,
     #[serde(default)]
     pub raw_objects: Vec<ObjectHash>,
+    pub optimized_objects: Vec<ObjectHash>,
     #[serde(default)]
     pub object_normalization: ObjectNormalization,
 }
@@ -390,27 +450,63 @@ impl Artifact {
                 && self.receipt.game.policy == crate::build_policy::REVISION,
             "stale service SDK/admission receipt"
         );
+        let arguments = &self.receipt.arguments;
+        let optimized = &self.receipt.optimized_arguments;
+        let well_formed = |list: &[String]| {
+            !list.is_empty()
+                && list.len() <= 64
+                && list
+                    .iter()
+                    .all(|argument| !argument.is_empty() && argument.len() <= 4096)
+        };
         ensure!(
-            !self.receipt.raw_objects.is_empty()
-                && self.receipt.raw_objects.len() == self.receipt.game.objects.len(),
-            "incomplete compiler-object provenance"
+            well_formed(arguments) && well_formed(optimized),
+            "invalid two-pass compiler arguments"
         );
-        for (raw, audited) in self
-            .receipt
-            .raw_objects
-            .iter()
-            .zip(&self.receipt.game.objects)
-        {
+        ensure!(
+            compiler_setting(arguments, "lto") == Some("off")
+                && compiler_setting(arguments, "embed-bitcode") == Some("no")
+                && compiler_setting(arguments, "codegen-units")
+                    .is_some_and(|value| value == self.receipt.plan.codegen_units.to_string())
+                && compiler_setting(optimized, "lto") == Some("fat")
+                && compiler_setting(optimized, "embed-bitcode") == Some("yes")
+                && compiler_setting(optimized, "codegen-units") == Some("1"),
+            "receipt does not describe the audited and optimized compiler passes"
+        );
+        for key in ["panic", "opt-level", "target-cpu"] {
             ensure!(
-                raw.name == audited.name
-                    && raw.sha256.len() == 64
-                    && raw
-                        .sha256
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
-                "invalid compiler-object provenance"
+                compiler_setting(arguments, key).is_some()
+                    && compiler_setting(arguments, key) == compiler_setting(optimized, key),
+                "two-pass compiler policy changed: {key}"
             );
         }
+        ensure!(
+            compiler_setting(arguments, "target") == compiler_setting(optimized, "target")
+                && compiler_setting(arguments, "target") == Some(self.receipt.plan.target.triple()),
+            "two-pass compiler target changed"
+        );
+        let audited = &self.receipt.game.objects;
+        // Pass 1 keeps the reviewed codegen-unit count; pass 2 always uses one
+        // LTO unit, so exactly one optimized object may be recorded or linked.
+        ensure!(
+            !audited.is_empty()
+                && self.receipt.raw_objects.len() == audited.len()
+                && self.receipt.optimized_objects.len() == 1,
+            "incomplete compiler-object provenance"
+        );
+        for (index, (raw, staged)) in self.receipt.raw_objects.iter().zip(audited).enumerate() {
+            ensure!(
+                raw.name == staged.name
+                    && staged.name == format!("game-{index:04}.o")
+                    && lowercase_sha256(&raw.sha256),
+                "invalid audited compiler-object provenance"
+            );
+        }
+        let optimized_object = &self.receipt.optimized_objects[0];
+        ensure!(
+            optimized_object.name == "game-0000.o" && lowercase_sha256(&optimized_object.sha256),
+            "invalid optimized compiler-object provenance"
+        );
         match self.receipt.object_normalization {
             ObjectNormalization::None => ensure!(
                 self.receipt.raw_objects == self.receipt.game.objects,
@@ -881,14 +977,80 @@ fn compiler_objects(directory: &Path, units: u32) -> Result<Vec<PathBuf>> {
     Ok(objects)
 }
 
+/// Identity of every byte the compiler saw. Pass 2 reuses the same staging
+/// directory, so a mismatch proves the LTO compilation reviewed different
+/// source than the sealed pass-1 audit.
+fn source_fingerprint(root: &Path) -> Result<String> {
+    fn collect(root: &Path, directory: &Path, entries: &mut Vec<(String, Vec<u8>)>) -> Result<()> {
+        let mut items = fs::read_dir(directory)?.collect::<std::io::Result<Vec<_>>>()?;
+        items.sort_by_key(|item| item.file_name());
+        for item in items {
+            let kind = item.file_type()?;
+            if kind.is_dir() {
+                collect(root, &item.path(), entries)?;
+                continue;
+            }
+            ensure!(kind.is_file(), "unexpected reviewed source file type");
+            let relative = item
+                .path()
+                .strip_prefix(root)?
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            ensure!(
+                crate::archive::valid_path(&relative),
+                "invalid reviewed source path"
+            );
+            let bytes = fs::read(item.path())?;
+            ensure!(
+                bytes.len() as u64 <= MAX_WORKER_FILE_BYTES,
+                "reviewed source file exceeds the worker cap"
+            );
+            entries.push((relative, bytes));
+        }
+        Ok(())
+    }
+    let mut entries = Vec::new();
+    collect(root, root, &mut entries)?;
+    Ok(crate::verify::digest(&serde_json::to_vec(&entries)?))
+}
+
 struct CompiledGame {
     audited: AuditedStage,
     raw_objects: Vec<ObjectHash>,
     object_normalization: ObjectNormalization,
+    optimized_arguments: Vec<String>,
+    optimized_objects: Vec<ObjectHash>,
+    optimized_paths: Vec<PathBuf>,
+    // Kept alive until both bootstraps have finished linking the pass-2 objects.
+    optimized_directory: tempfile::TempDir,
+    nm: PathBuf,
+}
+impl CompiledGame {
+    /// Only the completed pass-1 audit authorizes these objects. Rehash them
+    /// immediately before handing them to the trusted linker.
+    fn optimized_objects(&self) -> Result<Vec<PathBuf>> {
+        self.audited.verify()?;
+        ensure!(
+            self.optimized_directory.path().is_dir()
+                && !self.optimized_paths.is_empty()
+                && self.optimized_paths.len() == self.optimized_objects.len(),
+            "incomplete optimized object inventory"
+        );
+        for (path, recorded) in self.optimized_paths.iter().zip(&self.optimized_objects) {
+            ensure!(
+                super::admission::hash_game_object(path)? == recorded.sha256,
+                "optimized guest object changed after the pass-1 audit"
+            );
+        }
+        Ok(self.optimized_paths.clone())
+    }
 }
 
 // Both bootstraps must enter the link phase through the same source and
-// object checks. Compiler staging directories are dropped before linking.
+// object checks. The audited stage is sealed before pass 2 starts; the
+// optimized staging directory stays owned by this value until linking ends.
 fn compile_and_audit(
     tools: &Tools,
     sources: &CheckedSources,
@@ -984,6 +1146,7 @@ pub extern "C" fn __gamepkg_entry() {
         text.push_str(&format!("#[export_name=\"game_task_{index:03}\"] pub extern \"C\" fn __gamepkg_task_{index}(arg:u64)->u64{{{name}(arg)}}\n"));
     }
     fs::write(&root, text)?;
+    let reviewed_source = source_fingerprint(input.path())?;
     let mut args = plan.arguments();
     args.extend([
         "--crate-name".into(),
@@ -1006,6 +1169,10 @@ pub extern "C" fn __gamepkg_entry() {
         ]);
     }
     run(tools, input.path(), output.path(), None, plan, &args)?;
+    ensure!(
+        source_fingerprint(input.path())? == reviewed_source,
+        "reviewed source changed during the audited compilation"
+    );
     let game_objects = compiler_objects(output.path(), plan.codegen_units)?;
     let mut raw_objects = Vec::new();
     let mut object_normalization = ObjectNormalization::None;
@@ -1038,10 +1205,70 @@ pub extern "C" fn __gamepkg_entry() {
         shaders,
         &game_objects,
     )?;
+
+    // Pass 2 starts only after every pass-1 object was audited and sealed. It
+    // reads the same immutable staging directory and changes only the three
+    // reviewed compiler flags; its objects are authorized by that completed
+    // audit, never by a new source or tool choice.
+    let optimized_flags = optimized_arguments(plan)?;
+    let optimized_arguments = optimized_flags
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let optimized_directory = tempfile::tempdir()?;
+    let mut optimized_args = optimized_flags;
+    optimized_args.extend([
+        "--crate-name".into(),
+        "game_unit".into(),
+        "--crate-type=lib".into(),
+        "--emit=obj".into(),
+        compiler_path(input.path(), "/source", "lib.rs").into_os_string(),
+        "-o".into(),
+        compiler_path(optimized_directory.path(), "/output", "game.o").into_os_string(),
+    ]);
+    run(
+        tools,
+        input.path(),
+        optimized_directory.path(),
+        None,
+        plan,
+        &optimized_args,
+    )?;
+    ensure!(
+        source_fingerprint(input.path())? == reviewed_source,
+        "reviewed source changed during the optimized compilation"
+    );
+    let optimized_paths = compiler_objects(optimized_directory.path(), 1)?;
+    let mut optimized_objects = Vec::new();
+    for (index, object) in optimized_paths.iter().enumerate() {
+        let sha256 = if plan.target.windows() {
+            let limit = super::admission::MAX_GAME_OBJECT_BYTES.min(u64::from(u32::MAX));
+            let bytes = crate::files::read_regular(object, limit, false)?;
+            let normalized = super::coff_exclusions::normalize(&bytes)?;
+            if normalized.is_some() {
+                // The flag is set above on pass 1; record a pass-2 rewrite too.
+                object_normalization = ObjectNormalization::RustMingwSymbolExclusionsV1;
+            }
+            let linked = normalized.unwrap_or(bytes);
+            fs::write(object, &linked)?;
+            crate::verify::digest(&linked)
+        } else {
+            super::admission::hash_game_object(object)?
+        };
+        optimized_objects.push(ObjectHash {
+            name: format!("game-{index:04}.o"),
+            sha256,
+        });
+    }
     Ok(CompiledGame {
         audited,
         raw_objects,
         object_normalization,
+        optimized_arguments,
+        optimized_objects,
+        optimized_paths,
+        optimized_directory,
+        nm: tools.nm.clone(),
     })
 }
 
@@ -1063,9 +1290,8 @@ pub fn build(
     );
     let tools = tools(cache, plan.target)?;
     let game = compile_and_audit(&tools, sources, plan, shaders)?;
-    let staged = &game.audited;
-    let objects = staged.objects()?;
-    let audited = objects[0].parent().unwrap();
+    let objects = game.optimized_objects()?;
+    let optimized = objects[0].parent().unwrap();
     let runtime = tempfile::tempdir()?;
     let linked = tempfile::tempdir()?;
     for (name, bytes) in [
@@ -1136,7 +1362,7 @@ fn main(){{
             format!(
                 "link-arg={}",
                 compiler_path(
-                    audited,
+                    optimized,
                     "/audited",
                     object.file_name().unwrap().to_str().unwrap()
                 )
@@ -1145,12 +1371,11 @@ fn main(){{
             .into(),
         ]);
     }
-    staged.verify()?;
     run(
         &tools,
         runtime.path(),
         linked.path(),
-        Some(audited),
+        Some(optimized),
         plan,
         &link,
     )?;
@@ -1217,6 +1442,10 @@ fn finish(
         audited,
         raw_objects,
         object_normalization,
+        optimized_arguments,
+        optimized_objects,
+        nm,
+        ..
     } = game;
     let LinkedRuntime {
         directory,
@@ -1227,8 +1456,11 @@ fn finish(
     } = linked;
     audited.verify()?;
     let filename = filename(plan.target);
-    let binary =
-        crate::files::read_regular(&directory.path().join(filename), 256 * 1024 * 1024, false)?;
+    let binary_path = directory.path().join(filename);
+    // The trusted linker has consumed the LTO objects. Reject any surviving
+    // bitcode section or direct platform import before signing a receipt.
+    super::audit::linked_binary(&nm, &binary_path)?;
+    let binary = crate::files::read_regular(&binary_path, 256 * 1024 * 1024, false)?;
     plan.target.validate(&binary)?;
     let receipt = ExecutableReceipt {
         format: RECEIPT_FORMAT,
@@ -1245,6 +1477,7 @@ fn finish(
             .iter()
             .map(|s| s.to_string_lossy().into_owned())
             .collect(),
+        optimized_arguments,
         runtime: identity,
         shader_preparation,
         binary: crate::verify::digest(&binary),
@@ -1256,6 +1489,7 @@ fn finish(
         },
         bootstrap,
         raw_objects,
+        optimized_objects,
         object_normalization,
     };
     #[cfg(unix)]
@@ -1360,5 +1594,164 @@ mod compiler_output_tests {
 
         fs::write(output.path().join("game_unit.fixture-cgu.1.rcgu.o"), b"o").unwrap();
         assert!(inventory().unwrap_err().to_string().contains("total cap"));
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    fn executable_bytes() -> Vec<u8> {
+        let mut bytes = vec![0; 128];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = 2;
+        bytes[5] = 1;
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&62u16.to_le_bytes());
+        bytes
+    }
+
+    fn receipt(plan: &Plan) -> ExecutableReceipt {
+        let hash = crate::verify::digest(b"object");
+        let objects = vec![ObjectHash {
+            name: "game-0000.o".into(),
+            sha256: hash,
+        }];
+        let strings = |args: Vec<OsString>| {
+            args.iter()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .collect()
+        };
+        ExecutableReceipt {
+            format: RECEIPT_FORMAT,
+            game: Receipt {
+                policy: crate::build_policy::REVISION.into(),
+                sdk: crate::port_host::build_identity(),
+                source_kit: "aa".repeat(32),
+                compiler: "bb".repeat(32),
+                auditor: "cc".repeat(32),
+                target: plan.target.triple().into(),
+                shaders: Vec::new(),
+                objects: objects.clone(),
+            },
+            plan: plan.clone(),
+            cpu: "portable".into(),
+            toolchain: "dd".repeat(32),
+            arguments: strings(plan.arguments()),
+            optimized_arguments: strings(optimized_arguments(plan).unwrap()),
+            runtime: "ee".repeat(32),
+            shader_preparation: Vec::new(),
+            binary: crate::verify::digest(&executable_bytes()),
+            source: SourceAttestation {
+                scanner_policy: crate::source::SCAN_POLICY.into(),
+                archive_digest: "ff".repeat(32),
+                tree_identity: "00".repeat(32),
+                source_kit: "00".repeat(32),
+            },
+            bootstrap: Bootstrap::InProcess,
+            raw_objects: objects.clone(),
+            optimized_objects: objects,
+            object_normalization: ObjectNormalization::None,
+        }
+    }
+
+    fn artifact(receipt: ExecutableReceipt) -> Artifact {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join(filename(receipt.plan.target)),
+            executable_bytes(),
+        )
+        .unwrap();
+        Artifact {
+            manifest: crate::manifest::Manifest::parse(include_bytes!(
+                "../../examples/minimal/manifest.toml"
+            ))
+            .unwrap(),
+            directory,
+            receipt,
+        }
+    }
+
+    #[test]
+    fn receipt_requires_the_complete_two_pass_evidence() {
+        let plan = Plan::new(
+            Target::Linux64,
+            "game_main",
+            Vec::new(),
+            LocalLayout::None,
+            true,
+        )
+        .unwrap();
+        let base = receipt(&plan);
+        assert_eq!(base.format, 3);
+        artifact(base.clone()).executable().unwrap();
+
+        type ReceiptMutation<'a> = (&'a str, Box<dyn Fn(&mut ExecutableReceipt)>);
+        let mutations: Vec<ReceiptMutation<'_>> = vec![
+            ("old format", Box::new(|r| r.format = 2)),
+            (
+                "missing optimized arguments",
+                Box::new(|r| r.optimized_arguments.clear()),
+            ),
+            (
+                "unoptimized pass 2",
+                Box::new(|r| r.optimized_arguments = r.arguments.clone()),
+            ),
+            (
+                "different target CPU",
+                Box::new(|r| {
+                    for argument in &mut r.optimized_arguments {
+                        if argument.starts_with("target-cpu=") {
+                            *argument = "target-cpu=powerpc".into();
+                        }
+                    }
+                }),
+            ),
+            (
+                "missing optimized objects",
+                Box::new(|r| r.optimized_objects.clear()),
+            ),
+            (
+                "misnamed optimized object",
+                Box::new(|r| r.optimized_objects[0].name = "game-0001.o".into()),
+            ),
+            (
+                "invalid optimized hash",
+                Box::new(|r| r.optimized_objects[0].sha256 = "GG".repeat(32)),
+            ),
+            (
+                "extra optimized object",
+                Box::new(|r| r.optimized_objects.push(r.optimized_objects[0].clone())),
+            ),
+            ("missing raw objects", Box::new(|r| r.raw_objects.clear())),
+        ];
+        for (label, mutate) in mutations {
+            let mut changed = base.clone();
+            mutate(&mut changed);
+            assert!(
+                artifact(changed).executable().is_err(),
+                "{label} was accepted"
+            );
+        }
+
+        // The final binary hash remains bound after the two-pass fields are added.
+        let artifact = artifact(base.clone());
+        fs::write(
+            artifact.directory.path().join("game"),
+            b"tampered executable",
+        )
+        .unwrap();
+        assert!(artifact.executable().is_err());
+
+        // Old receipts without the optimized pass fields cannot deserialize.
+        let value = serde_json::to_value(&base).unwrap();
+        for field in ["optimized_arguments", "optimized_objects"] {
+            let mut old = value.clone();
+            old.as_object_mut().unwrap().remove(field);
+            assert!(
+                serde_json::from_value::<ExecutableReceipt>(old).is_err(),
+                "{field}"
+            );
+        }
     }
 }
