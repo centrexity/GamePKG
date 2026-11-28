@@ -1,30 +1,8 @@
-//! Direct machine-code builds and separately isolated native game workers.
+//! GamePKG-owned native service builds and separately isolated game processes.
 use anyhow::Context;
 use anyhow::{bail, ensure, Result};
 use std::path::{Path, PathBuf};
 pub(crate) const MAX_COMPATIBILITY_BINARY_BYTES: u64 = 256 * 1024 * 1024;
-#[cfg(any(target_os = "linux", windows))]
-const MAX_CALLS_PER_TICK: usize = 8192;
-#[cfg(all(test, any(target_os = "linux", windows)))]
-mod build;
-#[cfg(all(test, any(target_os = "linux", windows)))]
-pub(crate) fn compile_with_settings(
-    root: &Path,
-    id: &str,
-    settings: &crate::settings::Settings,
-) -> Result<()> {
-    build::compile_with_settings(root, id, settings)
-}
-#[cfg(all(test, any(target_os = "linux", windows)))]
-mod session;
-#[cfg(all(test, any(target_os = "linux", windows)))]
-mod signed_fixture;
-#[cfg(all(test, any(target_os = "linux", windows)))]
-mod transport;
-#[cfg(all(test, windows))]
-mod windows_build;
-#[cfg(all(test, any(target_os = "linux", windows)))]
-pub(crate) use session::Session;
 pub(crate) fn cpu_identity() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
@@ -110,27 +88,16 @@ fn sdk_identity() -> &'static str {
         hash.update(crate::port_host::build_identity().as_bytes());
         hash.update(
             concat!(
-                include_str!("build.rs"),
                 include_str!("../build_policy.rs"),
                 include_str!("../source.rs"),
                 include_str!("../dependencies.rs"),
-                include_str!("guest.rs.txt"),
-                include_str!("engine.rs.txt"),
-                include_str!("pixels.rs.txt"),
-                include_str!("seccomp.rs.txt"),
                 include_str!("../guest_helpers.rs.txt"),
                 include_str!("../network_guest.rs.txt")
             )
             .as_bytes(),
         );
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            hash.update(b"native-host-call-limit\0");
-            hash.update((MAX_CALLS_PER_TICK as u64).to_le_bytes());
-        }
         #[cfg(windows)]
         {
-            hash.update(include_str!("windows_build.rs").as_bytes());
             hash.update(include_str!("../windows_compiler.rs").as_bytes());
             hash.update(include_str!("../../engines/native/windows-rust.json").as_bytes());
         }
@@ -158,7 +125,7 @@ pub fn path_for_digest(root: &Path, digest: &str) -> PathBuf {
         all(target_os = "linux", target_arch = "x86_64")
     )
 ))]
-mod tick;
+mod services;
 
 pub fn play_services(
     root: &Path,
@@ -179,7 +146,7 @@ pub fn play_services(
             all(target_os = "linux", target_arch = "x86_64")
         )
     ))]
-    return tick::play_entry(root, id, roms, settings, graphics, saved, false);
+    return services::play_entry(root, id, roms, settings, graphics, saved, false);
     #[cfg(not(all(
         feature = "gui",
         any(
@@ -199,7 +166,7 @@ fn cache_path_for_identity(
     manifest: &crate::manifest::Manifest,
 ) -> PathBuf {
     let path = path_for_digest(root, &identity.archive_digest);
-    if manifest.native_tick || manifest.uses_service_runtime() {
+    if manifest.uses_service_runtime() {
         path.with_file_name(if cfg!(windows) {
             "compatibility-game.exe"
         } else {
@@ -232,7 +199,7 @@ pub(crate) fn is_built_verified(
             all(target_os = "linux", target_arch = "x86_64")
         )
     ))]
-    return Ok(tick::ready_verified(root, manifest, identity));
+    return Ok(services::ready_verified(root, manifest, identity));
     #[cfg(not(all(
         feature = "gui",
         any(
@@ -258,8 +225,8 @@ pub fn play_supported(manifest: &crate::manifest::Manifest) -> bool {
 pub(crate) fn require_compatibility(manifest: &crate::manifest::Manifest) -> Result<()> {
     crate::build_policy::require(manifest.builtin_engine.as_deref())?;
     ensure!(
-        manifest.native_tick || manifest.uses_service_runtime(),
-        "This package requires migration to GamePKG native compatibility before native Build or Play."
+        manifest.uses_service_runtime(),
+        "This package requires migration to GamePKG native services before native Build or Play."
     );
     ensure!(
         cfg!(all(
@@ -285,7 +252,7 @@ pub fn compile(root: &Path, id: &str) -> Result<()> {
             all(target_os = "linux", target_arch = "x86_64")
         )
     ))]
-    return tick::build(root, id);
+    return services::build(root, id);
     #[cfg(not(all(
         feature = "gui",
         any(
@@ -295,40 +262,6 @@ pub fn compile(root: &Path, id: &str) -> Result<()> {
     )))]
     unreachable!("require_compatibility rejects unsupported hosts")
 }
-#[cfg(all(test, any(target_os = "linux", windows)))]
-pub(crate) fn validate_executable(bytes: &[u8]) -> Result<()> {
-    #[cfg(windows)]
-    return validate_pe(bytes, std::env::consts::ARCH);
-    #[cfg(not(windows))]
-    {
-        ensure!(
-            bytes.len() > 64 && bytes.starts_with(b"\x7fELF"),
-            "compiler did not produce a native executable"
-        );
-        ensure!(
-            bytes[4] == if usize::BITS == 64 { 2 } else { 1 },
-            "native artifact has an incompatible pointer width"
-        );
-        ensure!(
-            bytes[5] == 1,
-            "native artifact has an incompatible byte order"
-        );
-        let machine = u16::from_le_bytes([bytes[18], bytes[19]]);
-        let expected = match std::env::consts::ARCH {
-            "x86_64" => 62,
-            "x86" => 3,
-            "aarch64" => 183,
-            "arm" => 40,
-            _ => bail!("unsupported native machine"),
-        };
-        ensure!(
-            machine == expected,
-            "native artifact belongs to a different CPU"
-        );
-        Ok(())
-    }
-}
-
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub(crate) fn validate_pe(bytes: &[u8], architecture: &str) -> Result<()> {
     ensure!(
@@ -366,40 +299,6 @@ pub(crate) fn validate_pe(bytes: &[u8], architecture: &str) -> Result<()> {
     );
     Ok(())
 }
-
-#[cfg(all(test, any(target_os = "linux", windows)))]
-pub(crate) fn source_flags(source: &str) -> Result<(bool, bool)> {
-    use syn::visit::Visit;
-    #[derive(Default)]
-    struct Flags {
-        draw: bool,
-        shader: bool,
-    }
-    impl<'ast> Visit<'ast> for Flags {
-        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-            if let syn::Expr::Path(path) = &*call.func {
-                let names = path
-                    .path
-                    .segments
-                    .iter()
-                    .map(|s| s.ident.to_string())
-                    .collect::<Vec<_>>();
-                if let Some(last) = names.last() {
-                    self.draw |= last.starts_with("draw_");
-                    self.shader |= last.starts_with("draw_shader")
-                        || (last == "from_slang" && names.iter().any(|n| n == "Shader"));
-                }
-            }
-            syn::visit::visit_expr_call(self, call);
-        }
-    }
-    let mut flags = Flags::default();
-    flags.visit_file(&syn::parse_file(source)?);
-    Ok((flags.draw || flags.shader, flags.shader))
-}
-
-#[cfg(test)]
-mod pixel_tests;
 
 #[cfg(test)]
 mod windows_artifact_tests {

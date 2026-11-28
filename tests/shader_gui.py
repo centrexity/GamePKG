@@ -3,8 +3,7 @@ from gui_test_support import start_display,close_game
 import os, subprocess, tempfile, time, argparse, shutil, hashlib, json
 from pathlib import Path
 from PIL import Image
-parser=argparse.ArgumentParser();parser.add_argument('--wrapped',action='store_true');parser.add_argument('--component',action='store_true');parser.add_argument('--texture',action='store_true');parser.add_argument('--backend',choices=['glsl','spirv','wgsl']);parser.add_argument('--without-compiler',action='store_true');parser.add_argument('--native',action='store_true');parser.add_argument('--renderer',choices=['vulkan','opengl']);parser.add_argument('--restart',action='store_true');parser.add_argument('--evidence-directory',type=Path);args=parser.parse_args()
-if args.native and args.component:parser.error('native execution uses core-v1')
+parser=argparse.ArgumentParser();parser.add_argument('--wrapped',action='store_true');parser.add_argument('--component',action='store_true');parser.add_argument('--texture',action='store_true');parser.add_argument('--backend',choices=['glsl','spirv','wgsl']);parser.add_argument('--without-compiler',action='store_true');parser.add_argument('--renderer',choices=['vulkan','opengl']);parser.add_argument('--restart',action='store_true');parser.add_argument('--evidence-directory',type=Path);args=parser.parse_args()
 if args.wrapped: args.texture=True
 project=Path(__file__).resolve().parents[1]
 os.chdir(project)
@@ -21,10 +20,10 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-shader-ui-') as directory:
  def evidence(path,name):
   if args.evidence_directory:
    directory=args.evidence_directory.resolve();directory.mkdir(parents=True,exist_ok=True)
-   shutil.copy2(path,directory/f"{'native' if args.native else 'wasm'}-{args.backend or 'default'}-{name}.png")
+   shutil.copy2(path,directory/f"wasm-{args.backend or 'default'}-{name}.png")
 
  def run(*arguments):
-  if arguments and arguments[0] in ('build','integrity-fix') and '--target' not in arguments: arguments=(*arguments,'--target','native' if args.native else 'wasm')
+  if arguments and arguments[0]=='build' and '--target' not in arguments: arguments=(*arguments,'--target','wasm')
   result=subprocess.run([str(binaries/'gamepkg'),*map(str,arguments)],env=env,capture_output=True,text=True,timeout=140)
   assert result.returncode==0,result.stderr
  key=root/'key';key.write_text(os.urandom(32).hex())
@@ -50,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-shader-ui-') as directory:
  try:
   player_env=dict(env)
   if args.without_compiler:player_env.pop('GAMEPKG_SLANG_ROOT',None)
-  play=[str(binaries/'gamepkg-gui'),'--play','com.gamepkg.shader-switch','--target','native' if args.native else 'wasm']
+  play=[str(binaries/'gamepkg-gui'),'--play','com.gamepkg.shader-switch','--target','wasm']
   app=subprocess.Popen(play,env=player_env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
   try:
    def wait_window(process):
@@ -108,7 +107,7 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-shader-ui-') as directory:
      time.sleep(.1)
    evidence(after,'restored-blue')
    shutil.copy2(after,project/'target'/f'shader-player-{args.backend}-{args.component}-{args.texture}.png')
-   print(f"Shader playback passed: {'native' if args.native else 'wasm'}, {'component-v1' if args.component else 'core-v1'}, {args.backend or 'default'}; texture={args.texture}, wrapped={args.wrapped}.")
+   print(f"Shader playback passed: wasm, {'component-v1' if args.component else 'core-v1'}, {args.backend or 'default'}; texture={args.texture}, wrapped={args.wrapped}.")
    if args.texture:print('Nine transparent-black fallback samples and recovery after held input passed.')
    close_game(window,env);assert app.wait(timeout=10)==0,app.stderr.read().decode()
    records=list((root/'library/progress').glob('*.json'));assert len(records)==1,records
@@ -121,13 +120,13 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-shader-ui-') as directory:
      if app.poll() is not None:raise RuntimeError(app.stderr.read().decode())
      subprocess.run(['import','-display',env['DISPLAY'],'-window',window,str(after)],env=env,check=True)
      if dominant(after,2):break
-     assert time.monotonic()<deadline,'Native cached shader did not restore blue pixels after restart';time.sleep(.1)
+     assert time.monotonic()<deadline,'Cached shader did not restore blue pixels after restart';time.sleep(.1)
     evidence(after,'restart-blue')
     close_game(window,env);assert app.wait(timeout=10)==0,app.stderr.read().decode()
     restarted=json.loads(records[0].read_text())['played_ms'];assert restarted>played,(played,restarted)
     history['restarted_played_ms']=restarted
    if args.evidence_directory:
-    (args.evidence_directory/f"{'native' if args.native else 'wasm'}-{args.backend or 'default'}-history.json").write_text(json.dumps(history,indent=2)+'\n')
+    (args.evidence_directory/f"wasm-{args.backend or 'default'}-history.json").write_text(json.dumps(history,indent=2)+'\n')
    print('Normal game-window close and saved play time passed; cached restart checked:',args.restart)
 
   finally:

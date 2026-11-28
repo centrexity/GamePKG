@@ -1,12 +1,14 @@
 # Native builds and playback
 
-The [shared native port service contract](PORT_SERVICES.md) covers input, windows, Vulkan graphics, audio, capability-relative file access, networking, and timing. GamePKG supplies a versioned compatibility layer that is compiled into each native game executable. The game process owns its own window and runtime services. GamePKG verifies and builds the game, sets the process permissions and resource limits, launches it, and records play history. The in-process build and launch path has a Linux x64 maintainer fixture. Each port still needs to migrate its platform calls and pass admission before it can launch.
+The [shared native port service contract](PORT_SERVICES.md) covers input, windows, Vulkan graphics, audio, capability-relative file access, networking, and timing. GamePKG supplies a versioned compatibility layer that is compiled into each native game executable. The game process owns its own window and runtime services. GamePKG verifies and builds the game, sets the process permissions and resource limits, launches it, and records play history. This is the only native build and launch path. Each port still needs to migrate its platform calls and pass admission before it can launch.
 
 **Build**, **Rebuild**, and **Play** use the shared compatibility layer on
-Linux x64. Ordinary tick games declare `native_tick = true` and export
-`game_tick`. Standalone games declare `native_services = true` and export
-`game_main`. The creator signs the inputs, and GamePKG checks the source and
-audits the exact game objects before linking the compatibility layer.
+supported desktop platforms. Every native game declares `native_services =
+true`. Standalone games export `game_main`. Tick-style games keep the audited
+2D compatibility adapter by declaring `native_service_entry = "game_tick"`
+and exporting `game_tick`; this is a service-runtime entry choice, not a
+separate native path. The creator signs the inputs, and GamePKG checks the
+source and audits the exact game objects before linking the compatibility layer.
 
 The app admits native builds and launches through this path only. Unmigrated
 packages can still be verified and updated using their existing creator

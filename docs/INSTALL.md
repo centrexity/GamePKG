@@ -1,6 +1,6 @@
 # Install the Linux development preview
 
-After installation, open **Settings → GamePKG updates** to check for a newer stable release, download it, verify it and install it into a folder you choose. **Restart into updated GamePKG** launches the new copy after you close running games. The old portable folder is kept for rollback; update your shortcuts to the new copy. Your library, ROM selections, saves and settings stay in their existing locations. The app updater requires curl, but no Python or administrator access.
+After installation, open **Settings → GamePKG updates** to check for a newer stable release. **Download and install GamePKG update** downloads to a temporary file, verifies it, and installs it automatically into a versioned portable folder beside the current copy (or under the GamePKG data folder for other layouts). **Restart into updated GamePKG** launches the new copy after you close running games. The old portable folder is kept for rollback; update your shortcuts to the new copy. Your library, ROM selections, saves and settings stay in their existing locations. The app updater requires curl, but no Python or administrator access.
 
 This archive contains the GamePKG command-line program and desktop library. It does not include a compiler or Tor. Host binaries are provided for Linux x86-64; game packages still ship source and compile locally in an isolated process.
 

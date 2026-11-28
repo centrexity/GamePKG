@@ -26,12 +26,14 @@ pub struct Manifest {
     legacy_entry_world: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_services: bool,
+    #[serde(default, skip_serializing_if = "NativeServiceEntry::is_game_main")]
+    pub native_service_entry: NativeServiceEntry,
     #[serde(default = "default_runtime_profile")]
     pub runtime_profile: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin_engine: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub native_tick: bool,
+    #[serde(default, rename = "native_tick", skip_serializing)]
+    removed_native_tick: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_data: Option<GameDataRequirement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +115,29 @@ pub enum NativeGraphics {
     VertexColorV1,
     TexturedV1,
     TexturedV2,
+}
+/// Host-generated native compatibility entry. `game_tick` links the audited 2D
+/// tick adapter; `game_main` calls the game's standalone service entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeServiceEntry {
+    GameTick,
+    #[default]
+    GameMain,
+}
+impl NativeServiceEntry {
+    pub fn is_game_tick(&self) -> bool {
+        matches!(self, Self::GameTick)
+    }
+    pub fn is_game_main(&self) -> bool {
+        matches!(self, Self::GameMain)
+    }
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::GameTick => "game_tick",
+            Self::GameMain => "game_main",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -255,11 +280,9 @@ impl Manifest {
         )
     ))]
     pub(crate) fn native_save_quota(&self) -> u64 {
-        self.limits.hard_save_bytes.unwrap_or(if self.native_tick {
-            2 * 1024 * 1024
-        } else {
-            crate::saves::MAX_SAVE as u64
-        })
+        self.limits
+            .hard_save_bytes
+            .unwrap_or(crate::saves::MAX_SAVE as u64)
     }
 
     pub fn uses_service_runtime(&self) -> bool {
@@ -314,6 +337,10 @@ impl Manifest {
             Some("game-native-v1") => m.native_services = true,
             Some(_) => bail!("invalid legacy entry_world"),
         }
+        anyhow::ensure!(
+            m.removed_native_tick.is_none(),
+            "native_tick has been removed; use native_services with native_service_entry = \"game_tick\""
+        );
         for (label, value, max, multiline) in [
             ("title", m.title.as_deref(), 256, false),
             ("description", m.description.as_deref(), 4096, true),
@@ -377,16 +404,6 @@ impl Manifest {
         if let Some(options) = m.launch_options {
             options.validate()?;
         }
-        anyhow::ensure!(
-            !m.native_tick
-                || (m.builtin_engine.is_none()
-                    && !m.requires_rom
-                    && m.game_data.is_none()
-                    && !m.permissions.network
-                    && m.shared_assets.is_empty()
-                    && m.runtime_profile == "core-v1"),
-            "native tick packages require dependency-free core game source and embedded assets"
-        );
         if let Some(engine) = m.builtin_engine.as_deref() {
             anyhow::ensure!(
                 !engine.is_empty()
@@ -419,8 +436,13 @@ impl Manifest {
         }
         if m.uses_service_runtime() {
             anyhow::ensure!(
-                m.builtin_engine.is_none() && !m.native_tick && m.runtime_profile == "core-v1",
+                m.builtin_engine.is_none() && m.runtime_profile == "core-v1",
                 "the native service entry requires a core-v1 source game"
+            );
+        } else {
+            anyhow::ensure!(
+                m.native_service_entry.is_game_main(),
+                "native_service_entry requires native_services"
             );
         }
         match m.native_graphics {
@@ -526,10 +548,10 @@ impl Manifest {
         }
         if let Some(bytes) = m.limits.hard_save_bytes {
             if !m.permissions.save
-                || !(m.native_tick || m.uses_service_runtime())
+                || !m.uses_service_runtime()
                 || !(1..=MAX_NATIVE_SAVE_BYTES).contains(&bytes)
             {
-                bail!("hard save bytes requires native compatibility, save permission and a limit between 1 byte and 64 MiB");
+                bail!("hard save bytes requires native services, save permission and a limit between 1 byte and 64 MiB");
             }
         }
         if let Some(bytes) = m.limits.effects_memory_bytes {
@@ -691,6 +713,26 @@ mod native_services_tests {
     }
 
     #[test]
+    fn native_service_entry_is_a_service_only_compatibility_choice() {
+        let base = include_str!("../examples/minimal/manifest.toml");
+        let tick = format!("native_services = true\nnative_service_entry = \"game_tick\"\n{base}");
+        let manifest = Manifest::parse(tick.as_bytes()).unwrap();
+        assert!(manifest.uses_service_runtime());
+        assert!(manifest.native_service_entry.is_game_tick());
+        assert_eq!(manifest.native_service_entry.symbol(), "game_tick");
+        let serialized = toml::to_string(&manifest).unwrap();
+        assert!(serialized.contains("native_service_entry = \"game_tick\""));
+        assert!(Manifest::parse(serialized.as_bytes())
+            .unwrap()
+            .native_service_entry
+            .is_game_tick());
+        let without_services = format!("native_service_entry = \"game_tick\"\n{base}");
+        assert!(Manifest::parse(without_services.as_bytes()).is_err());
+        let unknown = format!("native_services = true\nnative_service_entry = \"other\"\n{base}");
+        assert!(Manifest::parse(unknown.as_bytes()).is_err());
+    }
+
+    #[test]
     fn native_service_rom_requirements_preserve_manifest_order() {
         use std::fmt::Write;
 
@@ -714,7 +756,7 @@ mod native_services_tests {
     }
 
     #[test]
-    fn hard_save_quota_requires_native_save_permission_and_a_bounded_value() {
+    fn hard_save_quota_requires_native_service_save_permission_and_a_bounded_value() {
         let base = include_str!("../examples/minimal/manifest.toml")
             .replace("save = false", "save = true");
         let native = format!("native_services = true\n{base}");
@@ -724,13 +766,11 @@ mod native_services_tests {
                 .native_save_quota(),
             1 << 20
         );
-        let tick = base.replace("[limits]", "native_tick = true\n\n[limits]");
-        assert_eq!(
-            Manifest::parse(tick.as_bytes())
-                .unwrap()
-                .native_save_quota(),
-            2 << 20
-        );
+        let removed = base.replace("[limits]", "native_tick = true\n\n[limits]");
+        assert!(Manifest::parse(removed.as_bytes())
+            .unwrap_err()
+            .to_string()
+            .contains("native_tick has been removed"));
         for limit in [1u64, 8 << 20, 64 << 20] {
             let requested =
                 native.replace("[limits]", &format!("[limits]\nhard_save_bytes = {limit}"));

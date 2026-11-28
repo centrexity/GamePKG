@@ -48,7 +48,6 @@ fn signed_music_bindings_commit_and_rollback_across_desktop_backends() {
     let root = std::path::PathBuf::from(std::env::var_os("GAMEPKG_MUSIC_SDK_LIBRARY").unwrap());
     let reference =
         std::fs::read(std::env::var_os("GAMEPKG_MUSIC_SDK_REFERENCE").unwrap()).unwrap();
-    let native = std::env::var_os("GAMEPKG_MUSIC_SDK_NATIVE").is_some();
     let mut first = None;
     for suffix in ["core", "component"] {
         for label in ["off", "on", "solo"] {
@@ -61,19 +60,18 @@ fn signed_music_bindings_commit_and_rollback_across_desktop_backends() {
                 874
             };
             let id = format!("com.gamepkg.music-{suffix}-{}", label);
-            let selected = Some(native && suffix == "core");
             if enabled {
                 let config = std::path::PathBuf::from(std::env::var_os("GAMEPKG_CONFIG").unwrap());
                 let original = std::fs::read_to_string(&config).unwrap();
                 std::fs::write(&config, format!("{original}\nmemory_ceiling_mib=7\n")).unwrap();
-                let refused = Game::load_target(&root, &id, &[], selected);
+                let refused = Game::load_target(&root, &id, &[]);
                 std::fs::write(&config, original).unwrap();
                 assert!(
                     refused.is_err(),
                     "audio reservations bypassed player memory ceiling: {id}"
                 );
             }
-            let mut game = Game::load_target(&root, &id, &[], selected).unwrap();
+            let mut game = Game::load_target(&root, &id, &[]).unwrap();
             let delivered = Arc::new(Mutex::new(0));
             let target = delivered.clone();
             game.attach_effect_output(Arc::new(move |_| {
@@ -111,7 +109,7 @@ fn signed_music_bindings_commit_and_rollback_across_desktop_backends() {
             drop(game);
             if enabled {
                 for failure in ["save", "history", "output", "controls"] {
-                    let mut game = Game::load_target(&root, &id, &[], selected).unwrap();
+                    let mut game = Game::load_target(&root, &id, &[]).unwrap();
                     let emitted = Arc::new(Mutex::new(0));
                     let target = emitted.clone();
                     game.attach_effect_output(Arc::new(move |_| {
@@ -163,7 +161,7 @@ fn signed_music_bindings_commit_and_rollback_across_desktop_backends() {
             }
             #[cfg(feature = "audio")]
             if enabled {
-                let mut game = Game::load_target(&root, &id, &[], selected).unwrap();
+                let mut game = Game::load_target(&root, &id, &[]).unwrap();
                 let audio = gamepkg::audio::Player::new(100).unwrap();
                 assert!(audio.original_source(game.effect_playback().unwrap()));
                 game.attach_effect_output(audio.effect_publisher());
@@ -189,7 +187,7 @@ fn signed_music_bindings_commit_and_rollback_across_desktop_backends() {
                 assert!(audio.error().is_none());
                 println!("Signed music/effects device callback {id}: independent output clock, complete playback, no trap replay");
             }
-            println!("Signed music SDK {id}, native={}: opt-in, full PCM, completion, trap/save/history/output rollback", native && suffix == "core");
+            println!("Signed music SDK {id}: opt-in, full PCM, completion, trap/save/history/output rollback");
         }
     }
 }

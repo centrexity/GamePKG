@@ -101,9 +101,9 @@ pub fn fix(root: &Path, id: &str) -> Result<String> {
     fix_with_store(root, id, None)
 }
 pub fn fix_with_store(root: &Path, id: &str, store: Option<&Path>) -> Result<String> {
-    fix_target(root, id, store, false)
+    fix_target(root, id, store)
 }
-pub fn fix_target(root: &Path, id: &str, store: Option<&Path>, native: bool) -> Result<String> {
+pub fn fix_target(root: &Path, id: &str, store: Option<&Path>) -> Result<String> {
     let _lock = crate::registry::LibraryChange::acquire(root)?;
     // Compilation rechecks signatures and shared blob hashes before running the isolated compiler.
     // A supplied store can restore exact signed shared assets before rebuilding.
@@ -150,7 +150,8 @@ pub fn fix_target(root: &Path, id: &str, store: Option<&Path>, native: bool) -> 
         let mut package = crate::archive::Package::open(&target)?;
         restored = store.repair_assets(root, &mut package)?;
     }
-    if native {
+    let manifest = crate::registry::installed_manifest(root, id)?;
+    if crate::native::build_supported(&manifest) {
         crate::native::compile(root, id)?;
     } else {
         crate::build::compile_for_repair(root, id, &_lock)?;

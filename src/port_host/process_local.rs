@@ -420,8 +420,10 @@ impl Process {
                 .arg(snapshot)
                 .arg("/run/gamepkg-previous-save");
         }
-        let file_picker =
-            manifest.native_tick && options.visible && !manifest.permissions.files.is_empty();
+        let file_picker = manifest.uses_service_runtime()
+            && manifest.native_service_entry.is_game_tick()
+            && options.visible
+            && !manifest.permissions.files.is_empty();
         let (game_input, parent_picker) = if file_picker {
             use std::os::fd::OwnedFd;
             let (parent, child) = std::os::unix::net::UnixStream::pair()?;

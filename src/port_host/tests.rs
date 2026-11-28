@@ -1581,9 +1581,14 @@ fn native_png_asset_requires_read_only_asset_grant_and_returns_a_releasable_imag
 #[test]
 fn tick_window_controls_require_real_gesture_and_commit_on_accepted_frame() {
     let mut host = host();
-    let manifest =
-        crate::manifest::Manifest::parse(include_bytes!("../../examples/minimal/manifest.toml"))
-            .unwrap();
+    let manifest = crate::manifest::Manifest::parse(
+        format!(
+            "native_services = true\nnative_service_entry = \"game_tick\"\n{}",
+            include_str!("../../examples/minimal/manifest.toml")
+        )
+        .as_bytes(),
+    )
+    .unwrap();
     host.tick = Some(tick_services::Services::new(&manifest).unwrap());
     host.observe_window(WindowState {
         width: 640,
@@ -1619,9 +1624,14 @@ fn tick_window_controls_require_real_gesture_and_commit_on_accepted_frame() {
 #[test]
 fn tick_vsync_preference_requires_a_fresh_action_and_commits_only_on_success() {
     let mut host = host();
-    let manifest =
-        crate::manifest::Manifest::parse(include_bytes!("../../examples/minimal/manifest.toml"))
-            .unwrap();
+    let manifest = crate::manifest::Manifest::parse(
+        format!(
+            "native_services = true\nnative_service_entry = \"game_tick\"\n{}",
+            include_str!("../../examples/minimal/manifest.toml")
+        )
+        .as_bytes(),
+    )
+    .unwrap();
     host.tick = Some(tick_services::Services::new(&manifest).unwrap());
     host.observe_window(WindowState {
         width: 640,

@@ -87,27 +87,31 @@ fn unsupported_reviewed_engine_rejects_before_building_or_preparing_tools() {
 }
 
 #[test]
-fn desktop_native_build_and_play_require_the_compatibility_profiles() {
+fn desktop_native_build_and_play_require_native_services() {
     let old = include_str!("../examples/minimal/manifest.toml");
     let ordinary = gamepkg::manifest::Manifest::parse(old.as_bytes()).unwrap();
     assert!(!gamepkg::native::build_supported(&ordinary));
     assert!(!gamepkg::native::play_supported(&ordinary));
-    for profile in ["native_tick", "native_services"] {
-        let text = format!("{profile} = true\n{old}");
+    for entries in [
+        "native_services = true\n",
+        "native_services = true\nnative_service_entry = \"game_tick\"\n",
+    ] {
+        let text = format!("{entries}{old}");
         let manifest = gamepkg::manifest::Manifest::parse(text.as_bytes()).unwrap();
         let has_runtime = cfg!(all(
             feature = "gui",
             target_os = "linux",
             target_arch = "x86_64"
-        )) || (profile == "native_services"
-            && cfg!(all(
-                feature = "gui",
-                windows,
-                any(target_arch = "x86", target_arch = "x86_64")
-            )));
+        )) || cfg!(all(
+            feature = "gui",
+            windows,
+            any(target_arch = "x86", target_arch = "x86_64")
+        ));
         assert_eq!(gamepkg::native::build_supported(&manifest), has_runtime);
         assert_eq!(gamepkg::native::play_supported(&manifest), has_runtime);
     }
+    let removed = format!("native_tick = true\n{old}");
+    assert!(gamepkg::manifest::Manifest::parse(removed.as_bytes()).is_err());
     let indexed = format!(
         "native_services = true\nnative_graphics = \"vertex-color-v1\"\n{old}\n\
          [[shaders]]\nsource = \"shaders/scene.slang\"\nentry = \"vertexMain\"\nstage = \"vertex\"\n\

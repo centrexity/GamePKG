@@ -74,8 +74,6 @@ enum Command {
     /// Rebuild compiled files from verified source; never alter signatures or player data.
     IntegrityFix {
         id: String,
-        #[arg(long,value_parser=["native","wasm"],default_value="native")]
-        target: String,
         /// Restore missing or damaged shared assets from the original verified store bundle.
         #[arg(long)]
         store: Option<PathBuf>,
@@ -245,13 +243,12 @@ fn main() -> Result<()> {
             "{}",
             gamepkg::integrity::check(&gamepkg::registry::default_root()?, &id)?
         ),
-        Command::IntegrityFix { id, store, target } => println!(
+        Command::IntegrityFix { id, store } => println!(
             "{}",
             gamepkg::integrity::fix_target(
                 &gamepkg::registry::default_root()?,
                 &id,
-                store.as_deref(),
-                target == "native"
+                store.as_deref()
             )?
         ),
         Command::StoreExport { packages, output } => {
@@ -420,7 +417,7 @@ fn main() -> Result<()> {
                 launch.is_empty(),
                 "Graphics launch flags require native Play"
             );
-            let mut game = gamepkg::runtime::Game::load_target(&root, &id, &rom, Some(false))?;
+            let mut game = gamepkg::runtime::Game::load_target(&root, &id, &rom)?;
             if let Some(count) = frames {
                 if count > 10000 {
                     anyhow::bail!("headless runs are limited to 10000 frames");

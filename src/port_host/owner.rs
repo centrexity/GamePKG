@@ -215,7 +215,8 @@ impl VerifiedAssets {
             .filter_map(|path| path.strip_prefix("assets/").map(str::to_owned))
             .collect();
         let manifest = crate::manifest::Manifest::parse(&package.read("manifest.toml")?)?;
-        let recorded_audio = manifest.native_tick
+        let recorded_audio = manifest.uses_service_runtime()
+            && manifest.native_service_entry.is_game_tick()
             && (manifest.limits.effects_memory_bytes.is_some()
                 || manifest.limits.music_memory_bytes.is_some());
         if entries.is_empty() && !recorded_audio {
@@ -295,7 +296,7 @@ pub(super) fn session<B: Backend>(
         "this game requires user-selected ROM data"
     );
     let mut host = Session::new(manifest.permissions.clone(), backend);
-    if manifest.native_tick {
+    if manifest.uses_service_runtime() && manifest.native_service_entry.is_game_tick() {
         host.tick = Some(super::tick_services::Services::new(manifest)?);
     }
     if let Some(bytes) = grants.volatile_cache_bytes {

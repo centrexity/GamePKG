@@ -144,7 +144,10 @@ mod platform {
                 cap_std::ambient_authority(),
             )?);
         }
-        if manifest.native_tick && std::path::Path::new("/run/gamepkg-audio").is_file() {
+        if manifest.uses_service_runtime()
+            && manifest.native_service_entry.is_game_tick()
+            && std::path::Path::new("/run/gamepkg-audio").is_file()
+        {
             let mut package =
                 gamepkg::archive::Package::open(std::path::Path::new("/run/gamepkg-audio"))?;
             gamepkg::verify::verify_embedded(&mut package)?;
@@ -154,7 +157,10 @@ mod platform {
             );
             grants.recorded_audio = Some(package);
         }
-        if manifest.native_tick && std::env::var("GAMEPKG_FILE_PICKER").as_deref() == Ok("1") {
+        if manifest.uses_service_runtime()
+            && manifest.native_service_entry.is_game_tick()
+            && std::env::var("GAMEPKG_FILE_PICKER").as_deref() == Ok("1")
+        {
             grants.picker = Some(std::os::unix::net::UnixStream::from(
                 std::io::stdin().as_fd().try_clone_to_owned()?,
             ));

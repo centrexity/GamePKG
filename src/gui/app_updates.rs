@@ -74,7 +74,7 @@ impl App {
             &mut self.settings_draft.check_app_updates_on_startup,
             "Check for app updates when GamePKG opens",
         );
-        ui.label("Save settings to apply. Checks run in the background; downloads and installation require your choice.");
+        ui.label("Save settings to apply. Checks run in the background; installation verifies each release and uses GamePKG's update folder automatically.");
         if let Some(error) = &self.app_update_error {
             ui.label(error);
         }
@@ -98,7 +98,7 @@ impl App {
                 "Version {} is available for this computer.",
                 release.version
             ));
-            ui.label("Choose a folder for the new portable version. Your current copy and game library are kept.");
+            ui.label("Version will be downloaded, verified and installed automatically. Your current copy and game library are kept.");
             if ui
                 .add_enabled(
                     !busy,
@@ -107,16 +107,8 @@ impl App {
                 .clicked()
             {
                 self.begin_work(move || {
-                    let mut picker = rfd::FileDialog::new()
-                        .set_title("Choose where to install the new GamePKG version");
-                    if let Some(parent) = crate::app_updates::suggested_parent() {
-                        picker = picker.set_directory(parent);
-                    }
-                    let Some(parent) = picker.pick_folder() else {
-                        return Ok(Work::Message("Update installation cancelled.".into()));
-                    };
-                    Ok(Work::AppInstalled(crate::app_updates::install(
-                        &release, &parent,
+                    Ok(Work::AppInstalled(crate::app_updates::install_automatic(
+                        &release,
                     )?))
                 });
             }

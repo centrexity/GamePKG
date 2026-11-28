@@ -1,17 +1,17 @@
-"""Exercise the real Settings updater, picker, checksum failure and restart.
+"""Exercise the real automatic Settings updater, checksum failure and restart.
 
 Only HTTPS transport is replaced with local release fixtures. No user's library
 or installed copy is used. The updated launcher writes a restart receipt.
 """
 from pathlib import Path
 import hashlib, io, json, os, subprocess, tarfile, tempfile, time, tomllib
-from gui_test_support import start_display, click_text, choose_native_file, game_window
+from gui_test_support import start_display, click_text, game_window
 project = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix='gamepkg-app-update-gui-') as directory:
     root = Path(directory)
     transport = root/'transport'; transport.mkdir()
-    destination = root/'installed'; destination.mkdir()
     library = root/'library'; library.mkdir(); (library/'keep').write_text('keep my library')
+    automatic = library/'updates'
     config = root/'settings.toml'; config.write_text('automatic_update_checks = false\nrenderer = "opengl"\n')
     version='99.0.0'; name=f'gamepkg-{version}-linux-x86_64.tar.gz'; package=name.removesuffix('.tar.gz')
     marker = root/'restarted'
@@ -80,18 +80,12 @@ print('200',end='')
         click_text(window,env,'Check for GamePKG updates',root,max_y=900)
         time.sleep(1)
         click_text(window,env,'Download and install GamePKG update',root,max_y=900)
-        choose_native_file(env,'Choose where to install the new GamePKG version',destination)
-        # Xvfb has no window manager to restore the app's input focus.
-        subprocess.run(['xdotool','windowfocus',window,'mousemove','--window',window,'500','100','click','1'],env=env,check=True)
         time.sleep(1)
         click_text(window,env,'integrity check',root,click=False,max_y=1000)
-        assert not (destination/package).exists(), 'Damaged download created an installation'
-        assert not list(destination.iterdir()), 'Failed update left staging files'
+        assert not (automatic/package).exists(), 'Damaged download created an installation'
+        assert not list(automatic.iterdir()), 'Failed update left staging files'
         checksum.write_text(digest+'  '+name+'\n')
         click_text(window,env,'Download and install GamePKG update',root,max_y=900)
-        choose_native_file(env,'Choose where to install the new GamePKG version',destination)
-        # Xvfb has no window manager to restore the app's input focus.
-        subprocess.run(['xdotool','windowfocus',window,'mousemove','--window',window,'500','100','click','1'],env=env,check=True)
         time.sleep(1)
         click_text(window,env,'Restart into updated GamePKG',root,max_y=900)
         app.wait(timeout=15)
@@ -100,8 +94,8 @@ print('200',end='')
             time.sleep(.1)
         assert marker.read_text()=='restarted', 'New version was not launched'
         assert (library/'keep').read_text()=='keep my library'
-        assert (destination/package/'bin/gamepkg-gui').is_file()
-        print('App updater GUI passed: automatic startup notice, review action, saved opt-out across restart, manual checks while disabled, newer release, native folder picker, corrupt download rejection/cleanup, retry, install, restart, preserved library.')
+        assert (automatic/package/'bin/gamepkg-gui').is_file()
+        print('App updater GUI passed: automatic startup notice, review action, saved opt-out across restart, manual checks while disabled, newer release, automatic destination, corrupt download rejection/cleanup, retry, install, restart, preserved library.')
     finally:
         if app.poll() is None: app.terminate(); app.wait(timeout=10)
         display.terminate(); display.wait(timeout=10)

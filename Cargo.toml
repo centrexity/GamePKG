@@ -1,6 +1,6 @@
 [package]
 name = "gamepkg"
-version = "0.1.36"
+version = "0.1.37"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -100,9 +100,4 @@ required-features = ["gui"]
 [[example]]
 name = "native-service-runtime"
 path = "examples/maintainer/native_service_runtime.rs"
-required-features = ["gui"]
-
-[[example]]
-name = "native-tick-game"
-path = "examples/maintainer/native_tick_game.rs"
 required-features = ["gui"]

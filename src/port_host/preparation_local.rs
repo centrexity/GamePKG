@@ -209,7 +209,8 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
             .env("CARGO_HOME", cargo_home)
             .env("CARGO_TARGET_DIR", link_path(&target.canonicalize()?)?);
     }
-    let decoder_hash = if sources.manifest().native_tick
+    let decoder_hash = if sources.manifest().uses_service_runtime()
+        && sources.manifest().native_service_entry.is_game_tick()
         && sources.manifest().limits.music_memory_bytes.is_some()
     {
         let decoder = crate::audio_decode::bundled_bytes()?;

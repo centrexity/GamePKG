@@ -9,18 +9,14 @@ fn complete_original_background_frames_preserve_all_tile_pixels() {
     let expected: Vec<Vec<String>> =
         serde_json::from_slice(&std::fs::read(root.join("expected-images.json")).unwrap()).unwrap();
     for profile in ["core-v1", "component-v1"] {
-        for native in if profile == "core-v1" {
-            vec![false, true]
-        } else {
-            vec![false]
-        } {
+        {
             let id = format!("com.gamepkg.full-images-{profile}");
-            let mut game = Game::load_target(&root, &id, &[], Some(native)).unwrap();
+            let mut game = Game::load_target(&root, &id, &[]).unwrap();
             for (scene, hashes) in expected.iter().enumerate() {
                 assert_eq!(
                     game.step(if scene == 0 { 0 } else { 2 }).unwrap(),
                     ((scene as u64) << 32) | 24,
-                    "{profile} native={native} scene={scene}"
+                    "{profile} scene={scene}"
                 );
                 let images: Vec<_> = game
                     .frame()
@@ -44,7 +40,7 @@ fn complete_original_background_frames_preserve_all_tile_pixels() {
                         .collect::<Vec<_>>(),
                     *hashes
                 );
-                println!("{profile} native={native} scene={scene}: all24 original tile hashes, {total} bytes and {} commands preserved",game.frame().commands.len());
+                println!("{profile} scene={scene}: all24 original tile hashes, {total} bytes and {} commands preserved",game.frame().commands.len());
             }
             let config = std::path::PathBuf::from(std::env::var_os("GAMEPKG_CONFIG").unwrap());
             assert_eq!(
@@ -56,7 +52,7 @@ fn complete_original_background_frames_preserve_all_tile_pixels() {
             let mut settings = gamepkg::settings::Settings::read(&config).unwrap();
             settings.memory_ceiling_mib = 128;
             settings.save(&config).unwrap();
-            let denied = Game::load_target(&root, &id, &[], Some(native))
+            let denied = Game::load_target(&root, &id, &[])
                 .err()
                 .map(|e| e.to_string());
             std::fs::write(&config, original).unwrap();
@@ -64,7 +60,7 @@ fn complete_original_background_frames_preserve_all_tile_pixels() {
                 denied
                     .as_deref()
                     .is_some_and(|e| e.contains("memory ceiling")),
-                "{profile} native={native} must retain the lower user memory ceiling: {denied:?}"
+                "{profile} must retain the lower user memory ceiling: {denied:?}"
             );
         }
     }

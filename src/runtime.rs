@@ -44,8 +44,6 @@ pub struct Game {
     progress: Option<crate::progress::Session>,
     store: Option<Store<Data>>,
     tick: Option<Tick>,
-    #[cfg(all(test, any(target_os = "linux", windows)))]
-    native: Option<crate::native::Session>,
     deadline_epochs: u64,
     stop: Arc<AtomicBool>,
     pub state: u64,
@@ -784,8 +782,6 @@ impl Game {
             progress: None,
             store: Some(store),
             tick: Some(tick),
-            #[cfg(all(test, any(target_os = "linux", windows)))]
-            native: None,
             deadline_epochs,
             stop,
             state: 0,
@@ -805,37 +801,19 @@ impl Game {
         Self::load_with_roms(root, id, &paths)
     }
     pub fn load_with_roms(root: &Path, id: &str, rom_paths: &[std::path::PathBuf]) -> Result<Self> {
-        Self::load_target(root, id, rom_paths, None)
+        Self::load_target(root, id, rom_paths)
     }
-    pub fn load_target(
-        root: &Path,
-        id: &str,
-        rom_paths: &[std::path::PathBuf],
-        native: Option<bool>,
-    ) -> Result<Self> {
-        Self::load_target_inner(root, id, rom_paths, native, None)
-    }
-    #[cfg(all(test, any(target_os = "linux", windows)))]
-    pub(crate) fn load_target_configured(
-        root: &Path,
-        id: &str,
-        rom_paths: &[std::path::PathBuf],
-        native: Option<bool>,
-        settings: &crate::settings::Settings,
-    ) -> Result<Self> {
-        settings.validate()?;
-        Self::load_target_inner(root, id, rom_paths, native, Some(settings))
+    pub fn load_target(root: &Path, id: &str, rom_paths: &[std::path::PathBuf]) -> Result<Self> {
+        Self::load_target_inner(root, id, rom_paths, &crate::settings::load()?)
     }
     fn load_target_inner(
         root: &Path,
         id: &str,
         rom_paths: &[std::path::PathBuf],
-        native: Option<bool>,
-        configured: Option<&crate::settings::Settings>,
+        settings: &crate::settings::Settings,
     ) -> Result<Self> {
         let _build_read = crate::build::BuildChange::read(root, id)?;
         let verified = crate::registry::installed_verified(root, id)?;
-        #[cfg_attr(not(all(test, any(target_os = "linux", windows))), allow(unused_mut))]
         let mut package = verified.package;
         package.resolve_shared_assets(root)?;
         let _snapshot = verified.snapshot;
@@ -854,17 +832,7 @@ impl Game {
                 rom_paths.len()
             );
         }
-        let settings = match configured {
-            Some(settings) => settings.clone(),
-            None => crate::settings::load()?,
-        };
-        let native = native.unwrap_or(false);
-        #[cfg(not(all(test, any(target_os = "linux", windows))))]
-        anyhow::ensure!(
-            !native,
-            "Use the dedicated GamePKG native compatibility launcher"
-        );
-        let capacity = if !native && manifest.runtime_profile == "component-v1" {
+        let capacity = if manifest.runtime_profile == "component-v1" {
             u64::from(u32::MAX)
         } else {
             i32::MAX as u64
@@ -874,64 +842,6 @@ impl Game {
         } else {
             Some(crate::files::RomSet::open(rom_paths, capacity)?)
         };
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if native {
-            {
-                let mut uses_shaders = false;
-                let mut custom_renderer = false;
-                for name in package
-                    .entries
-                    .keys()
-                    .filter(|name| name.starts_with("source/src/") && name.ends_with(".rs"))
-                    .cloned()
-                    .collect::<Vec<_>>()
-                {
-                    let source = String::from_utf8(package.read(&name)?)?;
-                    let (draw, shader) = crate::native::source_flags(&source)?;
-                    uses_shaders |= shader;
-                    custom_renderer |= draw;
-                }
-                let shader_sources = if uses_shaders {
-                    crate::shaders::load_desktop_sources(
-                        root,
-                        &package_digest,
-                        &manifest,
-                        &settings,
-                    )?
-                } else {
-                    Vec::new()
-                };
-                let session = crate::native::Session::new(
-                    root,
-                    &package_digest,
-                    package,
-                    manifest.clone(),
-                    rom.unwrap_or_default(),
-                    &settings,
-                    shader_sources.len(),
-                )?;
-                return Ok(Self {
-                    queued_input: crate::input_events::Queue::new(manifest.permissions.input),
-                    progress: Some(crate::progress::Session::open(
-                        root,
-                        &manifest.id,
-                        &manifest.creator_key,
-                    )?),
-                    store: None,
-                    tick: None,
-                    native: Some(session),
-                    deadline_epochs: 0,
-                    stop: Arc::new(AtomicBool::new(false)),
-                    state: 0,
-                    id: manifest.id.clone(),
-                    input_allowed: manifest.permissions.input,
-                    custom_renderer,
-                    shader_sources,
-                    uses_shaders,
-                    audio_allowed: manifest.permissions.audio,
-                });
-            }
-        }
         let bytes = crate::files::read_regular(&cache, 32 * 1024 * 1024, false)
             .context("build this game before playing")?;
         crate::integrity::verify_build(&cache, &bytes)
@@ -939,7 +849,7 @@ impl Game {
         let mut game = Self::with_package(
             &bytes,
             &manifest,
-            &settings,
+            settings,
             Some(package),
             rom,
             if manifest.permissions.save {
@@ -950,7 +860,7 @@ impl Game {
         )?;
         if game.uses_shaders {
             game.shader_sources =
-                crate::shaders::load_desktop_sources(root, &package_digest, &manifest, &settings)?;
+                crate::shaders::load_desktop_sources(root, &package_digest, &manifest, settings)?;
             game.store.as_mut().unwrap().data_mut().shader_count = game.shader_sources.len();
         }
         game.progress = Some(crate::progress::Session::open(
@@ -974,24 +884,12 @@ impl Game {
         Ok(())
     }
     pub fn audio_channels(&self) -> u32 {
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(native) = &self.native {
-            return native.audio_channels;
-        }
         self.store.as_ref().unwrap().data().audio_channels
     }
     pub fn audio_frame(&self) -> &[i16] {
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(n) = &self.native {
-            return &n.audio;
-        }
         &self.store.as_ref().unwrap().data().audio
     }
     pub fn frame(&self) -> &crate::drawing::Frame {
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(n) = &self.native {
-            return &n.frame;
-        }
         &self.store.as_ref().unwrap().data().frame
     }
     pub fn input_event(&mut self, event: crate::input_events::Event) -> Result<()> {
@@ -1005,50 +903,27 @@ impl Game {
         self.input_allowed
     }
     fn user_files_mut(&mut self) -> Option<&mut crate::user_files::Service> {
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(native) = &mut self.native {
-            return Some(&mut native.user_files);
-        }
         self.store
             .as_mut()
             .map(|store| &mut store.data_mut().user_files)
     }
     pub fn observe_fullscreen(&mut self, fullscreen: Option<bool>) {
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(native) = &mut self.native {
-            native.window.observe_fullscreen(fullscreen);
-            return;
-        }
         if let Some(store) = &mut self.store {
             store.data_mut().window.observe_fullscreen(fullscreen);
         }
     }
     pub fn observe_window_vsync(&mut self, vsync: Option<bool>) {
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(native) = &mut self.native {
-            native.window.observe_vsync(vsync);
-            return;
-        }
         if let Some(store) = &mut self.store {
             store.data_mut().window.observe_vsync(vsync);
         }
     }
     /// Update actual client-area pixels; absent for headless/embedded hosts.
     pub fn observe_window_size(&mut self, size: Option<[u32; 2]>) {
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(native) = &mut self.native {
-            native.window.observe_size(size);
-            return;
-        }
         if let Some(store) = &mut self.store {
             store.data_mut().window.observe_size(size);
         }
     }
     pub fn window_state(&self) -> crate::window_control::State {
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(native) = &self.native {
-            return native.window.state();
-        }
         self.store
             .as_ref()
             .map(|store| store.data().window.state())
@@ -1056,17 +931,9 @@ impl Game {
     }
     /// Consume one committed request for the signed manifest homepage.
     pub fn take_homepage_url(&mut self) -> Option<String> {
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(native) = &mut self.native {
-            return native.window.take_homepage();
-        }
         self.store.as_mut()?.data_mut().window.take_homepage()
     }
     fn effects_mut(&mut self) -> Option<&mut crate::audio_effects::Runtime> {
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(native) = &mut self.native {
-            return Some(&mut native.effects);
-        }
         self.store
             .as_mut()
             .map(|store| &mut store.data_mut().effects)
@@ -1117,36 +984,6 @@ impl Game {
         }
         if let Some(progress) = &mut self.progress {
             progress.start();
-        }
-        #[cfg(all(test, any(target_os = "linux", windows)))]
-        if let Some(n) = &mut self.native {
-            n.window.begin(file_gesture);
-            n.set_input_events(input_events);
-            self.state = n.step(if self.input_allowed { input } else { 0 }, self.state)?;
-            if let Some(progress) = &mut self.progress {
-                if let Err(error) = progress.tick(&n.achievements) {
-                    n.frame.reset();
-                    n.audio.clear();
-                    n.audio_channels = 1;
-                    n.achievements.clear();
-                    n.user_files.finish(false);
-                    n.window.finish(false);
-                    let _ = n.effects.finish(false);
-                    return Err(error);
-                }
-            }
-            if let Err(error) = n.effects.finish(true) {
-                n.frame.reset();
-                n.audio.clear();
-                n.audio_channels = 1;
-                n.window.finish(false);
-                n.user_files.finish(false);
-                return Err(error);
-            }
-            if n.window.state().closed {
-                n.user_files.shutdown();
-            }
-            return Ok(self.state);
         }
         if let Some(save) = self.store.as_mut().unwrap().data_mut().save.as_mut() {
             save.discard_pending();
@@ -2002,67 +1839,6 @@ mod persistence_output_tests {
                 game.frame().commands.is_empty(),
                 "component={component}: save failure retained drawing"
             );
-        }
-    }
-    #[cfg(target_os = "linux")]
-    #[test]
-    #[ignore = "requires the isolated signed native fixture from tools/check_tick_output_rollback.py"]
-    fn native_persistence_failures_discard_audio_and_drawing() {
-        let root =
-            std::path::PathBuf::from(std::env::var_os("GAMEPKG_TICK_OUTPUT_LIBRARY").unwrap());
-        let id = "com.gamepkg.tick-output-test";
-        let mut package =
-            crate::archive::Package::open(&root.join(format!("{id}.gamepkg"))).unwrap();
-        let manifest = crate::verify::verify_embedded(&mut package).unwrap();
-        for history in [true, false] {
-            let mut game = Game::load(&root, id).unwrap();
-            assert!(game.native.is_some());
-            assert_eq!(game.step(4).unwrap(), 1);
-            assert_eq!(game.audio_frame(), [1, -1]);
-            assert!(!game.frame().commands.is_empty());
-            assert_eq!(
-                game.take_homepage_url().as_deref(),
-                Some("https://example.org/project")
-            );
-            let temporary = tempfile::tempdir().unwrap();
-            if history {
-                game.progress = Some(
-                    crate::progress::Session::open(
-                        temporary.path(),
-                        &manifest.id,
-                        &manifest.creator_key,
-                    )
-                    .unwrap(),
-                );
-                std::fs::write(
-                    temporary.path().join("progress"),
-                    b"blocked history directory",
-                )
-                .unwrap();
-            } else {
-                game.progress = None;
-                std::fs::rename(root.join("saves"), root.join("saved-directory")).unwrap();
-                std::fs::write(root.join("saves"), b"blocked save directory").unwrap();
-            }
-            assert!(game.step(4).is_err());
-            assert!(
-                game.take_homepage_url().is_none(),
-                "rejected tick retained homepage request"
-            );
-            assert!(
-                game.audio_frame().is_empty(),
-                "history={history}: native rejected tick retained PCM"
-            );
-            assert_eq!(game.audio_channels(), 1);
-            assert!(
-                game.frame().commands.is_empty(),
-                "history={history}: native rejected tick retained drawing"
-            );
-            drop(game);
-            if !history {
-                std::fs::remove_file(root.join("saves")).unwrap();
-                std::fs::rename(root.join("saved-directory"), root.join("saves")).unwrap();
-            }
         }
     }
 }

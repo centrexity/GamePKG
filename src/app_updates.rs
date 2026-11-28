@@ -279,7 +279,7 @@ pub fn install(release: &Release, parent: &Path) -> Result<PathBuf> {
     let target = parent.join(&root);
     ensure!(
         !target.exists(),
-        "This version is already present at {}. Choose another folder or launch the existing copy.",
+        "This version is already present at {}. Launch the existing copy.",
         target.display()
     );
     let checksum_file = crate::registry::download_direct(&release.checksum_url, 1024)?;
@@ -322,6 +322,25 @@ pub fn suggested_parent() -> Option<PathBuf> {
         .is_file()
         .then(|| root.parent().map(Path::to_path_buf))
         .flatten()
+}
+fn automatic_install_parent(suggested: Option<PathBuf>, root: PathBuf) -> Result<PathBuf> {
+    if let Some(parent) = suggested {
+        if parent.is_absolute() && parent.is_dir() {
+            return Ok(parent);
+        }
+    }
+    let parent = root.join("updates");
+    fs::create_dir_all(&parent)
+        .with_context(|| format!("Unable to create update folder {}", parent.display()))?;
+    Ok(parent)
+}
+/// Installs a verified release without asking for a destination. Portable copies
+/// receive their sibling version folder; other layouts use `updates` under the
+/// GamePKG data root. In both cases the staging directory is private to the
+/// destination and publication never replaces an existing install.
+pub fn install_automatic(release: &Release) -> Result<PathBuf> {
+    let parent = automatic_install_parent(suggested_parent(), crate::registry::default_root()?)?;
+    install(release, &parent)
 }
 
 #[cfg(test)]
@@ -521,6 +540,27 @@ mod tests {
         fs::remove_dir(&target).unwrap();
         publish(&staging, &target).unwrap();
         assert!(target.join("new").is_file());
+    }
+    #[test]
+    fn automatic_install_parent_uses_portable_sibling_or_managed_updates() {
+        let temp = tempfile::tempdir().unwrap();
+        let sibling = temp.path().join("sibling");
+        fs::create_dir(&sibling).unwrap();
+        let root = temp.path().join("data");
+        assert_eq!(
+            automatic_install_parent(Some(sibling.clone()), root.clone()).unwrap(),
+            sibling
+        );
+        let managed = automatic_install_parent(None, root.clone()).unwrap();
+        assert_eq!(managed, root.join("updates"));
+        assert!(managed.is_dir());
+        let missing = temp.path().join("missing");
+        let fallback = root.join("other");
+        assert_eq!(
+            automatic_install_parent(Some(missing), fallback.clone()).unwrap(),
+            fallback.join("updates")
+        );
+        assert!(fallback.join("updates").is_dir());
     }
     #[test]
     #[ignore = "Validates both real release archive formats; set GAMEPKG_UPDATE_TEST_ARCHIVES"]

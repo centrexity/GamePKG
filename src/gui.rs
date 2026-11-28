@@ -218,13 +218,6 @@ impl App {
     }
     pub fn set_native_display(&mut self, _: &eframe::CreationContext<'_>) {}
     pub fn new(play: Option<String>, gl: Option<std::sync::Arc<eframe::glow::Context>>) -> Self {
-        Self::new_with_target(play, gl, None)
-    }
-    pub fn new_with_target(
-        play: Option<String>,
-        gl: Option<std::sync::Arc<eframe::glow::Context>>,
-        target: Option<bool>,
-    ) -> Self {
         let mut app = Self {
             game_window: play.is_some(),
             gl,
@@ -254,7 +247,7 @@ impl App {
                     .map(PathBuf::from)
                     .collect::<Vec<_>>();
                 Ok(Work::Game(Box::new(crate::runtime::Game::load_target(
-                    &root, &id, &paths, target,
+                    &root, &id, &paths,
                 )?)))
             });
         }

@@ -183,7 +183,7 @@ fn main() -> eframe::Result {
             ..Default::default()
         },
         Box::new(move |cc| {
-            let mut app = gamepkg::gui::App::new_with_target(args.play, cc.gl.clone(), Some(false));
+            let mut app = gamepkg::gui::App::new(args.play, cc.gl.clone());
             app.set_native_display(cc);
             app.set_window_preferences(window_preferences);
             app.set_vulkan(cc.wgpu_render_state.clone());

@@ -18,21 +18,11 @@ use std::{
 };
 
 fn plan(manifest: &Manifest) -> Result<Plan> {
-    let entry = if manifest.uses_service_runtime() {
-        ensure!(
-            manifest.permissions.files.is_empty()
-                && !manifest.permissions.microphone
-                && manifest.shared_assets.is_empty(),
-            "this native service entry supports ROM/save grants without ambient file or microphone access"
-        );
-        "game_main"
-    } else {
-        ensure!(
-            manifest.native_tick,
-            "native compatibility profile required"
-        );
-        "game_tick"
-    };
+    ensure!(
+        manifest.uses_service_runtime(),
+        "native compatibility requires the native service runtime"
+    );
+    let entry = manifest.native_service_entry.symbol();
     #[cfg(target_os = "linux")]
     let target = Target::Linux64;
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -301,7 +291,7 @@ pub(super) fn play_entry(
     let artifact = Artifact::from_verified_cache(manifest.clone(), receipt, &bytes)?;
     #[cfg(target_os = "linux")]
     let mut process = {
-        let assets = if manifest.native_tick {
+        let assets = if manifest.native_service_entry.is_game_tick() {
             VerifiedAssets::stage(&mut package, sources.identity())?
         } else {
             None
@@ -402,8 +392,13 @@ mod linux_tests {
         install_recipe(root, id, source, "native_services = true\n");
     }
 
-    fn install_native_tick(root: &Path, id: &str, source: &str) {
-        install_recipe(root, id, source, "native_tick = true\n");
+    fn install_tick_service(root: &Path, id: &str, source: &str) {
+        install_recipe(
+            root,
+            id,
+            source,
+            "native_services = true\nnative_service_entry = \"game_tick\"\n",
+        );
     }
 
     fn install_recipe(root: &Path, id: &str, source: &str, profile: &str) {
@@ -498,10 +493,10 @@ mod linux_tests {
         id: &str,
         source: &str,
         binary: Vec<u8>,
-        native_tick: bool,
+        tick_service: bool,
     ) -> (Manifest, VerifiedIdentity, PathBuf, Vec<u8>) {
-        if native_tick {
-            install_native_tick(root, id, source);
+        if tick_service {
+            install_tick_service(root, id, source);
         } else {
             install_minimal(root, id, source);
         }
@@ -543,8 +538,13 @@ mod linux_tests {
         let root = &temp.path().join("library");
         let id = "com.gamepkg.attested-launch";
         let executable = fs::read("/bin/true").unwrap();
-        let (_manifest, identity, _path, _binary) =
-            stage_fake_build_with(root, id, "pub fn game_main() {}", executable, true);
+        let (_manifest, identity, _path, _binary) = stage_fake_build_with(
+            root,
+            id,
+            "pub fn game_tick(_: u32, state: u64) -> u64 { state }",
+            executable,
+            true,
+        );
         let settings = crate::settings::Settings {
             memory_ceiling_mib: 512,
             mute_audio: true,

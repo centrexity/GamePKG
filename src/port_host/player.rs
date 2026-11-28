@@ -655,7 +655,7 @@ impl App {
 /// Service wakes are not game frames. Only poll-driven legacy games need a
 /// redraw for every wake; service-runtime games paint when a frame is pending.
 fn wake_requests_redraw(manifest: &Manifest, pending_frame: bool) -> bool {
-    let poll_redraw = !manifest.native_tick && !manifest.uses_service_runtime();
+    let poll_redraw = !manifest.uses_service_runtime();
     poll_redraw || pending_frame
 }
 
@@ -850,12 +850,15 @@ mod wake_redraw_tests {
 
     #[test]
     fn service_wakes_without_a_pending_frame_do_not_request_redraw() {
-        let manifest = manifest("native_services = true\n");
-        assert!(manifest.uses_service_runtime());
-        assert!(!manifest.native_tick);
+        let service = manifest("native_services = true\n");
+        assert!(service.uses_service_runtime());
+        assert!(service.native_service_entry.is_game_main());
         for _ in 0..8 {
-            assert!(!wake_requests_redraw(&manifest, false));
+            assert!(!wake_requests_redraw(&service, false));
         }
+        let tick = manifest("native_services = true\nnative_service_entry = \"game_tick\"\n");
+        assert!(tick.native_service_entry.is_game_tick());
+        assert!(!wake_requests_redraw(&tick, false));
     }
 
     #[test]
@@ -868,14 +871,9 @@ mod wake_redraw_tests {
     fn legacy_poll_driven_wakes_keep_requesting_redraws() {
         let legacy = manifest("");
         assert!(!legacy.uses_service_runtime());
-        assert!(!legacy.native_tick);
         for _ in 0..8 {
             assert!(wake_requests_redraw(&legacy, false));
             assert!(wake_requests_redraw(&legacy, true));
         }
-        let tick = manifest("native_tick = true\n");
-        assert!(tick.native_tick);
-        assert!(!wake_requests_redraw(&tick, false));
-        assert!(wake_requests_redraw(&tick, true));
     }
 }

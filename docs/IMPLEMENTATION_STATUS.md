@@ -30,9 +30,9 @@ The optional browser cache is implemented by GamePKG using the standard IndexedD
 
 ## Platform limits
 
-The ordinary checked-source native worker supports Linux and Windows x86/x64 in
-the current development source. The normal loading path selects native builds,
-retains scoped saves and records play history. Verified Rust/linker tools and
+The ordinary checked-source native service runtime supports Linux and Windows
+x86/x64 in the current development source. The normal loading path selects
+native service builds, retains scoped saves and records play history. Verified Rust/linker tools and
 Windows Slang tools are prepared without WSL/Python. Slang currently requires a
 64-bit AMD64 OS (a 32-bit app can launch its compiler there); shader-free games
 also build on 32-bit Windows. Engine ports retain their own documented
