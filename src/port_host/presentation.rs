@@ -213,7 +213,7 @@ impl Presentation {
 
     /// Drain pending presentation events. Operation 163.
     pub fn events(&mut self, capacity: usize) -> Result<Vec<u8>> {
-        if capacity % EVENT_BYTES != 0 {
+        if !capacity.is_multiple_of(EVENT_BYTES) {
             return Err(Error::Invalid);
         }
         let count = (capacity / EVENT_BYTES).min(self.events.len());

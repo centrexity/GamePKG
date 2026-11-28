@@ -657,7 +657,7 @@ impl Graphics {
         }
         let framebuffer = self.j3d_framebuffers.get_mut(&fb).ok_or(Error::Denied)?;
         if flags & 1 != 0 {
-            for px in framebuffer.rgba.chunks_exact_mut(4) {
+            for px in framebuffer.rgba.as_chunks_mut::<4>().0 {
                 px.copy_from_slice(&rgba);
             }
         }

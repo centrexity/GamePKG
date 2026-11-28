@@ -136,7 +136,7 @@ int port_client_probe(uint64_t rom) {
     {
         uint8_t raster[676],glyph[32],kern[12],name[4];
         uint8_t base[64],mip1[16],mip2[4],tlut[512];
-        uint64_t material=0,framebuffer=0,stream=0,font=0;
+        uint64_t material=0,framebuffer=0,thp_stream=0,font=0;
         uint32_t i,supported=0,active=0,max_frames=0,flags=0,advance=0,glyph_count=0;
         for (i=0;i<64u;++i) base[i]=(uint8_t)i;
         for (i=0;i<16u;++i) mip1[i]=(uint8_t)(16u+i);
@@ -168,8 +168,8 @@ int port_client_probe(uint64_t rom) {
         CHECK(gamepkg_callback_drain(1u,reply,39u)==GAMEPKG_PORT_INVALID);
         CHECK(gamepkg_callback_pcm_read(1u,561u,reply,2268u)==GAMEPKG_PORT_INVALID);
         name[0]='c';name[1]='l';name[2]='i';name[3]='p';
-        CHECK(gamepkg_thp_read_stream_create(1u,0u,1u,0u,2u,name,4u,&stream)==GAMEPKG_PORT_INVALID);
-        CHECK(gamepkg_thp_read_stream_create(1u,0u,1u,512u,2u,name,0u,&stream)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_thp_read_stream_create(1u,0u,1u,0u,2u,name,4u,&thp_stream)==GAMEPKG_PORT_INVALID);
+        CHECK(gamepkg_thp_read_stream_create(1u,0u,1u,512u,2u,name,0u,&thp_stream)==GAMEPKG_PORT_INVALID);
         CHECK(gamepkg_thp_read_chunk(1u,0u,reply,GAMEPKG_PORT_THP_CHUNK_HEADER_BYTES)==GAMEPKG_PORT_INVALID);
         CHECK(gamepkg_thp_read_status(0u,reply)==GAMEPKG_PORT_INVALID);
         CHECK(gamepkg_thp_read_release(0u)==GAMEPKG_PORT_INVALID);
@@ -182,7 +182,7 @@ int port_client_probe(uint64_t rom) {
         CHECK(gamepkg_font_atlas_glyph(0u,65u,5u,reply,28u)==GAMEPKG_PORT_INVALID);
         CHECK(gamepkg_font_atlas_measure(0u,NULL,1u,2u,&advance,&glyph_count)==GAMEPKG_PORT_INVALID);
         CHECK(gamepkg_font_atlas_release(0u)==GAMEPKG_PORT_INVALID);
-        CHECK(material==0u && framebuffer==0u && stream==0u && font==0u);
+        CHECK(material==0u && framebuffer==0u && thp_stream==0u && font==0u);
         CHECK(supported==0u && max_frames==0u && flags==0u && advance==0u && glyph_count==0u);
     }
     return 0;

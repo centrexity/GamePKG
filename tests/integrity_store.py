@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-integrity-store-') as directory
     library = root / 'library'
     env = dict(os.environ, GAMEPKG_HOME=str(library), GAMEPKG_CONFIG=str(root / 'settings.toml'))
     def run(*args, good=True):
-        if args[0] in ('build', 'integrity-fix') and '--target' not in args:
+        if args[0] == 'build' and '--target' not in args:
             args = (*args, '--target', 'wasm')
         result = subprocess.run([str(CLI), *map(str,args)], env=env, capture_output=True, text=True, timeout=180)
         assert (result.returncode == 0) == good, result.stdout + result.stderr
@@ -34,7 +34,8 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-integrity-store-') as directory
         for name in original_store.namelist():
             data = original_store.read(name)
             damaged_store.writestr(name,b'x'*len(data) if name.startswith('blobs/') else data)
-    assert 'signed reference' in run('integrity-fix',game,'--store',tampered,good=False)
+    output = run('integrity-fix',game,'--store',tampered,good=False)
+    assert 'signed reference' in output, output
     assert blob.read_bytes()==b'damaged asset' and archive.read_bytes()==before
     for kind in ['other-creator', 'same-version-different-source']:
         wrong = root / (kind + '.gamepkg')

@@ -1340,6 +1340,11 @@ pub extern "C" fn __gamepkg_entry() {
             sha256,
         });
     }
+    // Pass 2 may change imports even though the reviewed source is unchanged.
+    // Audit the exact objects handed to either linker before their hashes can
+    // enter a receipt, so a guest cannot hide a direct service call behind the
+    // trusted in-process host's legitimate platform imports.
+    super::audit::objects(&tools.nm, &optimized_paths)?;
     Ok(CompiledGame {
         audited,
         raw_objects,
@@ -1537,9 +1542,16 @@ fn finish(
     audited.verify()?;
     let filename = filename(plan.target);
     let binary_path = directory.path().join(filename);
-    // The trusted linker has consumed the LTO objects. Reject any surviving
-    // bitcode section or direct platform import before signing a receipt.
-    super::audit::linked_binary(&nm, &binary_path)?;
+    // The trusted linker has consumed the LTO objects. Reject surviving bitcode
+    // before signing a receipt. Only the minimal confined bootstrap forbids all
+    // direct imports; the in-process runtime contains GamePKG's own audited
+    // host services, while guest objects have already passed the object audit.
+    let policy = if bootstrap == Bootstrap::InProcess {
+        super::audit::LinkedAudit::TrustedInProcessHost
+    } else {
+        super::audit::LinkedAudit::Confined
+    };
+    super::audit::linked_binary(&nm, &binary_path, policy)?;
     let binary = crate::files::read_regular(&binary_path, 256 * 1024 * 1024, false)?;
     plan.target.validate(&binary)?;
     let receipt = ExecutableReceipt {
@@ -1692,6 +1704,10 @@ mod receipt_tests {
         bytes
     }
 
+    #[cfg(all(
+        feature = "gui",
+        any(windows, all(target_os = "linux", target_arch = "x86_64"))
+    ))]
     fn verified_bytes(
         bytes: Vec<u8>,
         receipt: &ExecutableReceipt,
@@ -1845,6 +1861,10 @@ mod receipt_tests {
         }
     }
 
+    #[cfg(all(
+        feature = "gui",
+        any(windows, all(target_os = "linux", target_arch = "x86_64"))
+    ))]
     #[test]
     fn verified_cache_reuses_the_one_validated_executable() {
         let plan = Plan::new(

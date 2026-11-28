@@ -1010,7 +1010,7 @@ pub(super) fn rasterize(
         return Err(Error::Invalid);
     }
     let mut rgba = vec![0u8; width as usize * height as usize * 4];
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.copy_from_slice(&clear);
     }
     for triangle in triangles {
@@ -1869,9 +1869,7 @@ mod tests {
         let bytes: Vec<u8> = values.into_iter().flat_map(u32::to_le_bytes).collect();
         let state = State::parse(&mut Reader(&bytes)).unwrap();
         let mut texture = Texture::default();
-        for texel in &mut texture.base {
-            *texel = [200, 200, 200, 255];
-        }
+        texture.base.fill([200, 200, 200, 255]);
         let mut lit = pixel();
         lit.nbt = [0.0, 0.0, 0.0, 0.0];
         let mut dark = pixel();
@@ -2175,10 +2173,8 @@ mod tests {
         w[17] = 8; // vertex color
         let s = state_v2(&w);
         let mut fb = fb_v2(2, 2);
-        for d in &mut fb.depth {
-            *d = 0.5;
-        }
-        for px in fb.rgba.chunks_exact_mut(4) {
+        fb.depth.fill(0.5);
+        for px in fb.rgba.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[10, 10, 10, 255]);
         }
         let tri = tri_v2(0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 1.0, 0.25, [20, 0, 0, 255]);

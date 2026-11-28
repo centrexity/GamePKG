@@ -477,7 +477,7 @@ impl JAudio {
 
     /// Drain typed audio events. Caller supplies a multiple of 24 bytes.
     pub fn events(&mut self, capacity: usize) -> Result<Vec<u8>> {
-        if capacity % 24 != 0 {
+        if !capacity.is_multiple_of(24) {
             return Err(Error::Invalid);
         }
         let count = (capacity / 24).min(self.events.len());

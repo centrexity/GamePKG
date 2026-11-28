@@ -789,10 +789,26 @@ fn linked_import_denied(symbol: &str) -> bool {
         )
 }
 
+/// Scope of the final executable audit. Guest objects are audited individually
+/// before either bootstrap may link them; this is the last check on the exact
+/// image whose hash enters the receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkedAudit {
+    /// Minimal private-transport bootstrap plus audited guest objects. It must
+    /// not import any platform service directly.
+    Confined,
+    /// Checkout-backed runtime that links GamePKG's own host service
+    /// implementation in-process. Those trusted host services legitimately
+    /// import graphics, window, file and network APIs; pass-1 and pass-2 guest
+    /// objects still pass the object audit and cannot add an unreviewed import
+    /// through this path.
+    TrustedInProcessHost,
+}
+
 /// Final audit of the linked executable before its hash enters a receipt. The
 /// pinned nm reads undefined dynamic symbols only; bounded output and the
 /// version/thunk normalization keep aliases from hiding a forbidden import.
-pub fn linked_binary(nm: &Path, path: &Path) -> Result<()> {
+pub fn linked_binary(nm: &Path, path: &Path, policy: LinkedAudit) -> Result<()> {
     check_linked_sections(path)?;
     let mut command = std::process::Command::new(nm);
     command
@@ -819,10 +835,12 @@ pub fn linked_binary(nm: &Path, path: &Path) -> Result<()> {
             symbol.len() <= 4096 && !symbol.chars().any(char::is_whitespace),
             "invalid linked binary symbol"
         );
-        ensure!(
-            !linked_import_denied(symbol),
-            "linked binary imports a direct platform/graphics/input/file/network service: {symbol}"
-        );
+        if policy == LinkedAudit::Confined {
+            ensure!(
+                !linked_import_denied(symbol),
+                "linked binary imports a direct platform/graphics/input/file/network service: {symbol}"
+            );
+        }
     }
     Ok(())
 }
@@ -1081,19 +1099,32 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join("game");
         std::fs::write(&binary, bitcode_elf(b".text")).unwrap();
-        let check = |name: &str, symbols: &str| {
+        let check = |name: &str, symbols: &str, policy| {
             let script = directory.path().join(name);
             std::fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' '{symbols}'\n"))?;
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
-            linked_binary(&script, &binary)
+            linked_binary(&script, &binary, policy)
         };
-        let denied = check("denied-nm", "memcpy\nSDL_PollEvent@SDL_2_0\n")
-            .unwrap_err()
-            .to_string();
+        let denied = check(
+            "denied-nm",
+            "memcpy\nSDL_PollEvent@SDL_2_0\n",
+            LinkedAudit::Confined,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(denied.contains("direct platform"), "{denied}");
         check(
             "normal-nm",
             "malloc\nfree\nmemcpy@GLIBC_2.14\nclock_gettime\nread\nwrite\n",
+            LinkedAudit::Confined,
+        )
+        .unwrap();
+        // GamePKG's own in-process host services are allowed to reach the
+        // platform. Guest source remains subject to the object audit below.
+        check(
+            "host-nm",
+            "malloc\nbind@GLIBC_2.2.5\nCreateFileW\n",
+            LinkedAudit::TrustedInProcessHost,
         )
         .unwrap();
     }
