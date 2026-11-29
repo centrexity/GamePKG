@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-web-library-') as directory:
     (root/'settings.toml').write_text('automatic_update_checks=false\n')
     cli=PROJECT/'target/release/gamepkg'
     def run(*args):
-     if args and args[0] in ('build','integrity-fix') and '--target' not in args: args=(*args,'--target','wasm')
+     if args and args[0]=='build' and '--target' not in args: args=(*args,'--target','wasm')
      return subprocess.run([str(cli),*map(str,args)],env=env,check=True,capture_output=True,text=True,timeout=60)
     source=root/'source';shutil.copytree(PROJECT/'examples/good/collect-stars',source)
     manifest=source/'manifest.toml';manifest.write_text(manifest.read_text().replace('Find and collect stars around the board. Move with the arrow keys or WASD, improve your score and earn local achievements.','Literal <img src=x onerror=window.__metadataExecuted=true> description.'))
