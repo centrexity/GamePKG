@@ -4027,7 +4027,7 @@ fn j3d_raster_v2_reply_shape(reply_mask: u32, reply_len: usize) -> std::result::
         + ((reply_mask & 2 != 0) as usize) * 4
         + ((reply_mask & 4 != 0) as usize);
     if reply_len == 0
-        || reply_len % units != 0
+        || !reply_len.is_multiple_of(units)
         || reply_len / units == 0
         || reply_len / units > (J3D_FRAMEBUFFER_MAX_DIMENSION as usize) * 512
     {
@@ -4260,7 +4260,7 @@ fn callback_record_decode(record: &[u8]) -> std::result::Result<CallbackRecord, 
 }
 
 fn callback_drain_decode(reply: &[u8]) -> std::result::Result<Vec<CallbackRecord>, i32> {
-    if reply.len() % CALLBACK_EVENT_BYTES != 0 {
+    if !reply.len().is_multiple_of(CALLBACK_EVENT_BYTES) {
         return Err(-3);
     }
     reply
@@ -4280,7 +4280,7 @@ pub fn callback_drain(
     if max_records == 0
         || capacity as usize > MAX
         || capacity < CALLBACK_EVENT_BYTES as u32
-        || capacity as usize % CALLBACK_EVENT_BYTES != 0
+        || !(capacity as usize).is_multiple_of(CALLBACK_EVENT_BYTES)
     {
         return Err(-1);
     }
