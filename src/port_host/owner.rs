@@ -9,7 +9,10 @@ use super::{
 use anyhow::{ensure, Context, Result};
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::Dir;
-use std::{fs::File, path::Path};
+use std::fs::File;
+use std::path::Path;
+#[cfg(all(windows, feature = "gui"))]
+use std::path::PathBuf;
 
 pub struct SaveGrant {
     directory: Dir,
@@ -83,11 +86,17 @@ impl SaveGrant {
     /// directory for this signed game, creator and save schema.
     #[cfg(all(windows, feature = "gui"))]
     pub fn open_native_windows(manifest: &crate::manifest::Manifest, scope: &Path) -> Result<Self> {
+        let base = identity(manifest);
+        let name = scope.file_name().and_then(|name| name.to_str());
+        let valid_scope = name == Some(base.as_str())
+            || name.is_some_and(|name| {
+                name.strip_prefix(&format!("{base}-split-"))
+                    .is_some_and(|suffix| {
+                        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+            });
         ensure!(
-            scope.is_absolute()
-                && scope
-                    .file_name()
-                    .is_some_and(|name| name == identity(manifest).as_str()),
+            scope.is_absolute() && valid_scope,
             "invalid Windows native save scope"
         );
         use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt};
@@ -182,6 +191,45 @@ pub(super) fn save_scope(root: &Path, manifest: &crate::manifest::Manifest) -> R
     let root = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
     let parent = subdir(&root, "port-state")?;
     subdir(&parent, &identity(manifest))
+}
+/// A private save scope for one split-screen pane. Distinct scopes keep the
+/// exclusive save lock from colliding while leaving the game API unchanged.
+#[cfg(all(feature = "gui", target_os = "linux", target_arch = "x86_64"))]
+pub(super) fn split_save_scope(
+    root: &Path,
+    manifest: &crate::manifest::Manifest,
+    instance: u8,
+) -> Result<Dir> {
+    let root = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    let parent = subdir(&root, "port-state")?;
+    subdir(&parent, &format!("{}-split-{instance}", identity(manifest)))
+}
+/// The same split scope as a canonical host path for Windows sandbox grants.
+#[cfg(all(windows, feature = "gui"))]
+pub(super) fn split_save_path(
+    root: &Path,
+    manifest: &crate::manifest::Manifest,
+    instance: u8,
+) -> Result<PathBuf> {
+    save_scope(root, manifest)?;
+    let root = root.canonicalize()?;
+    let parent = root.join("port-state").canonicalize()?;
+    ensure!(
+        parent.starts_with(&root) && parent.parent() == Some(root.as_path()),
+        "invalid split-screen save scope"
+    );
+    let path = parent.join(format!("{}-split-{instance}", identity(manifest)));
+    match std::fs::create_dir(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    let canonical = path.canonicalize()?;
+    ensure!(
+        canonical.parent() == Some(parent.as_path()),
+        "invalid split-screen save scope"
+    );
+    Ok(canonical)
 }
 #[cfg(all(feature = "gui", target_os = "linux", target_arch = "x86_64"))]
 /// Private copies of assets from a verified source package. The source identity
@@ -404,5 +452,29 @@ mod tests {
         drop(declared);
         let lower = SaveGrant::open(library.path(), &manifest, 4 * 1048576).unwrap();
         assert_eq!(lower.quota, 4 * 1048576);
+    }
+
+    #[cfg(all(feature = "gui", target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn split_save_scopes_are_private_siblings_of_the_signed_scope() {
+        let library = tempfile::tempdir().unwrap();
+        let base = include_str!("../../examples/minimal/manifest.toml");
+        let manifest_text =
+            format!("native_services = true\n{base}").replace("save = false", "save = true");
+        let manifest = crate::manifest::Manifest::parse(manifest_text.as_bytes()).unwrap();
+        let first = split_save_scope(library.path(), &manifest, 0).unwrap();
+        let second = split_save_scope(library.path(), &manifest, 1).unwrap();
+        first.write("save.bin", b"pane zero").unwrap();
+        assert!(second.read("save.bin").is_err());
+        let parent = library.path().join("port-state");
+        let first_path = parent.join(format!("{}-split-0", identity(&manifest)));
+        assert!(first_path.join("save.bin").is_file());
+        assert_eq!(
+            std::fs::read(first_path.join("save.bin")).unwrap(),
+            b"pane zero"
+        );
+        assert!(parent
+            .join(format!("{}-split-1", identity(&manifest)))
+            .is_dir());
     }
 }

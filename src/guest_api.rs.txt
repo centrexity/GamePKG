@@ -11,10 +11,21 @@ pub mod gamepkg {
     pub fn window_size()->Option<[u32;2]>{let value=unsafe{host_window_size()};let width=value&65535;let height=value>>16;if width==0||height==0{None}else{Some([width,height])}}
     /// True only while a committed, permitted host preview is outstanding.
     pub fn window_preview_active()->bool{window_control(8,0)}
+    /// Vendor-neutral presentation preference. `Adaptive` asks the host for a
+    /// variable-refresh-compatible mode when one is available.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum PresentationMode { Fixed, Adaptive, Uncapped }
+    impl PresentationMode {
+        fn wire(self)->u32{match self{Self::Fixed=>0,Self::Adaptive=>1,Self::Uncapped=>2}}
+    }
     /// Saved desktop presentation preference; changes take effect after restart.
     pub fn window_vsync_preference()->Option<bool>{if window_control(9,0){Some(window_control(9,1))}else{None}}
     /// Save the next-launch preference; requires a fresh user action.
     pub fn window_set_vsync(enabled:bool)->bool{window_control(10,u32::from(enabled))}
+    /// Saved vendor-neutral presentation preference; unavailable hosts return None.
+    pub fn window_presentation_mode()->Option<PresentationMode>{if !window_control(11,0){return None;}[PresentationMode::Fixed,PresentationMode::Adaptive,PresentationMode::Uncapped].into_iter().find(|mode|window_control(11,mode.wire()+1))}
+    /// Save the next-launch presentation preference; requires a fresh user action.
+    pub fn window_set_presentation_mode(mode:PresentationMode)->bool{window_control(12,mode.wire())}
     /// Preview a physical client size in this game's normal desktop window.
     pub fn window_preview_size(width:u32,height:u32)->bool{if width>65535||height>65535{return false;}window_control(5,width|(height<<16))}
     /// Keep the current preview; requires a fresh user action.

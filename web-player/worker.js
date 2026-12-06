@@ -100,14 +100,17 @@ function homepageURL(value){
  }catch{return null;}
 }
 let homepageEpoch=0;
-function defaultWindow(){return {visible:true,confined:false,fullscreen_toggle:false,closed:false,homepage_request:0,homepage_epoch:homepageEpoch};}
+function defaultWindow(){return {visible:true,confined:false,fullscreen_toggle:false,closed:false,homepage_request:0,homepage_epoch:homepageEpoch,vsync:null,presentation:null};}
 let windowCurrent=defaultWindow(),windowPrevious=defaultWindow(),windowStaged=defaultWindow(),windowGesture=false;
 let windowObserved=0;
 function windowObserve(fullscreen){windowObserved=typeof fullscreen==='boolean'?(fullscreen?3:1):0;}
 function windowObservation(){return manifest.permissions.input&&!windowCurrent.closed?windowObserved:0;}
 function windowBegin(gesture){windowPrevious={...windowCurrent};windowStaged={...windowCurrent};windowGesture=gesture;}
 function windowRequest(operation,value){
- if(!manifest.permissions.input||windowStaged.closed||!Number.isInteger(operation)||!Number.isInteger(value))return 0;
+ if(!Number.isInteger(operation)||!Number.isInteger(value))return 0;
+ if(operation===9||operation===11)return 0; // Browser has no desktop presentation preference.
+ if((operation===10&&(value===0||value===1))||(operation===12&&(value===0||value===1||value===2)))return 0;
+ if(!manifest.permissions.input||windowStaged.closed)return 0;
  if(operation===0&&(value===0||value===1))windowStaged.visible=value===1;
  else if(operation===1&&(value===0||value===1))windowStaged.confined=value===1;
  else if(operation===2&&value===0&&windowGesture)windowStaged.fullscreen_toggle=!windowStaged.fullscreen_toggle;

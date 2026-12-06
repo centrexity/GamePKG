@@ -103,3 +103,9 @@ The desktop uses Vulkan through the host renderer by default. Game source uses t
 OpenGL is an explicit alternative in Settings and requires an app restart. `gamepkg-gui --renderer opengl` can open the app on a machine without usable Vulkan. GLSL shader output is supported by the OpenGL renderer; Vulkan shader builds use WGSL or SPIR-V. The default shader output is WGSL.
 
 Play opens a separate process and game window named for the game. The library stays available; closing it does not stop an already running game. Close the game window to end the session and finish saving progress. The game window owns its rendering and audio, while native game code continues to run in its restricted worker process. `gamepkg-gui --play GAME_ID --target native` (or `--target wasm`) starts this player directly.
+
+## Split-screen play
+
+Native Play accepts `--split 2`, `--split 3`, or `--split 4`; the game page also offers a **Layout** selector. GamePKG authenticates the signed package once, then starts that many independent native processes, each with its own borderless pane, renderer, input provider and controller service session. The panes tile the primary monitor (side by side for 2/3, a 2×2 grid for 4). Guest fullscreen and resize requests are inert while split so one game cannot move another pane.
+
+Split mode does not require the game to declare multiplayer support and does not change game source, package bytes, or guest APIs. Physical gamepads are assigned by connection ordinal: pad 0 owns pane 0, pad 1 owns pane 1, and later pads cycle in the same order. Each pane receives its own save scope, so exclusive save locks cannot collide. The configured memory ceiling must cover the signed hard limit for every pane. Wasm play does not support split mode.

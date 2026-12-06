@@ -15,6 +15,8 @@ struct Args {
     play: Option<String>,
     #[command(flatten)]
     launch: gamepkg::launch_options::LaunchArgs,
+    #[command(flatten)]
+    split: gamepkg::launch_options::SplitArgs,
     #[arg(long, requires="play", value_parser=["native","wasm"])]
     target: Option<String>,
     #[arg(long,value_parser=["vulkan","opengl"],help="Choose the desktop renderer explicitly")]
@@ -91,15 +93,16 @@ fn main() -> eframe::Result {
     })?;
     if let Some(id) = &args.play {
         let launch = || -> anyhow::Result<bool> {
+            args.split.validate()?;
             if args.target.as_deref() == Some("wasm") {
                 anyhow::ensure!(
-                    args.launch.is_empty(),
-                    "Graphics launch flags require native Play"
+                    args.launch.is_empty() && args.split.split.is_none(),
+                    "Graphics and split-screen launch flags require native Play"
                 );
                 return Ok(false);
             }
             let root = gamepkg::registry::default_root()?;
-            gamepkg::native::play_services(&root, id, &[], &settings, args.launch)?;
+            gamepkg::native::play_services(&root, id, &[], &settings, args.launch, args.split)?;
             Ok(true)
         };
         if launch().map_err(|error| {
@@ -138,6 +141,21 @@ fn main() -> eframe::Result {
         .as_ref()
         .map(|session| session.preferences)
         .unwrap_or_default();
+    // Adaptive is a request for a variable-refresh-compatible presentation.
+    // `AutoVsync` safely falls back to FIFO when the adapter/surface cannot
+    // provide `FifoRelaxed`; Games never see a vendor or driver identity.
+    let presentation = if args.play.is_none() {
+        gamepkg::window_control::PresentationMode::Fixed
+    } else {
+        preferences.presentation()
+    };
+    let present_mode = match presentation {
+        gamepkg::window_control::PresentationMode::Fixed => eframe::wgpu::PresentMode::Fifo,
+        gamepkg::window_control::PresentationMode::Adaptive => eframe::wgpu::PresentMode::AutoVsync,
+        gamepkg::window_control::PresentationMode::Uncapped => {
+            eframe::wgpu::PresentMode::AutoNoVsync
+        }
+    };
     let wgpu_setup = vulkan_preinit
         .and_then(|handle| handle.join().ok().flatten())
         .map(Into::into)
@@ -145,7 +163,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         &title,
         eframe::NativeOptions {
-            vsync: args.play.is_none() || preferences.vsync,
+            vsync: args.play.is_none() || presentation.vsync(),
             // Dithering perturbs colors before blending and adds extra shader
             // work before the first frame. Game pixels use the encoded RGBA
             // contract shared with SDL and the browser.
@@ -156,11 +174,7 @@ fn main() -> eframe::Result {
                 eframe::Renderer::Wgpu
             },
             wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-                present_mode: if args.play.is_none() || preferences.vsync {
-                    eframe::wgpu::PresentMode::Fifo
-                } else {
-                    eframe::wgpu::PresentMode::AutoNoVsync
-                },
+                present_mode,
                 wgpu_setup,
                 ..Default::default()
             },

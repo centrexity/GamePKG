@@ -1,4 +1,5 @@
 //! Host-owned window settings. Guests never see paths or write these records.
+use crate::window_control::PresentationMode;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,6 +17,10 @@ pub struct Preferences {
     pub maximized: bool,
     #[serde(default = "default_vsync")]
     pub vsync: bool,
+    /// Vendor-neutral presentation intent. Older records without this field
+    /// keep their legacy boolean meaning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    presentation: Option<PresentationMode>,
 }
 fn default_vsync() -> bool {
     true
@@ -29,6 +34,7 @@ impl Default for Preferences {
             fullscreen: false,
             maximized: false,
             vsync: true,
+            presentation: None,
         }
     }
 }
@@ -37,10 +43,35 @@ impl Preferences {
         if self.version != 1
             || !(320..=10000).contains(&self.width)
             || !(240..=10000).contains(&self.height)
+            || self
+                .presentation
+                .is_some_and(|mode| mode.vsync() != self.vsync)
         {
             bail!("invalid game window settings");
         }
         Ok(())
+    }
+    /// Effective vendor-neutral presentation mode, including legacy records.
+    pub fn presentation(&self) -> PresentationMode {
+        self.presentation.unwrap_or(if self.vsync {
+            PresentationMode::Fixed
+        } else {
+            PresentationMode::Uncapped
+        })
+    }
+    pub fn set_presentation(&mut self, mode: PresentationMode) {
+        self.presentation = Some(mode);
+        self.vsync = mode.vsync();
+    }
+    /// Legacy compatibility write. It deliberately narrows adaptive records to
+    /// fixed synchronization; callers wanting variable refresh use
+    /// `set_presentation`.
+    pub fn set_vsync(&mut self, enabled: bool) {
+        self.set_presentation(if enabled {
+            PresentationMode::Fixed
+        } else {
+            PresentationMode::Uncapped
+        });
     }
     // Keep the last normal size rather than replacing it with a monitor's size.
     pub fn observe(
@@ -194,6 +225,46 @@ mod tests {
         session.preferences.vsync = true;
         assert!(session.persist().is_err());
         assert_eq!(std::fs::read(&session.path).unwrap(), bytes);
+    }
+    #[test]
+    fn presentation_records_extend_legacy_vsync_without_vendor_terms() {
+        let root = tempfile::tempdir().unwrap();
+        let mut session = Session::open(root.path(), "game", "creator").unwrap();
+        assert_eq!(session.preferences.presentation(), PresentationMode::Fixed);
+        session.persist().unwrap();
+        let stored = String::from_utf8(std::fs::read(&session.path).unwrap()).unwrap();
+        assert!(!stored.contains("presentation"));
+
+        session
+            .preferences
+            .set_presentation(PresentationMode::Adaptive);
+        session.persist().unwrap();
+        assert!(session.preferences.vsync);
+        let reloaded = Session::open(root.path(), "game", "creator").unwrap();
+        assert_eq!(
+            reloaded.preferences.presentation(),
+            PresentationMode::Adaptive
+        );
+        let stored = String::from_utf8(std::fs::read(&session.path).unwrap()).unwrap();
+        assert!(stored.contains("\"presentation\":\"adaptive\""));
+        assert!(!stored.to_ascii_lowercase().contains("g-sync"));
+        assert!(!stored.to_ascii_lowercase().contains("freesync"));
+
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&session.path).unwrap()).unwrap();
+        legacy.as_object_mut().unwrap().remove("presentation");
+        legacy["vsync"] = serde_json::json!(false);
+        std::fs::write(&session.path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let reloaded = Session::open(root.path(), "game", "creator").unwrap();
+        assert_eq!(
+            reloaded.preferences.presentation(),
+            PresentationMode::Uncapped
+        );
+
+        let mut invalid = legacy;
+        invalid["presentation"] = serde_json::json!("adaptive");
+        std::fs::write(&session.path, serde_json::to_vec(&invalid).unwrap()).unwrap();
+        assert!(Session::open(root.path(), "game", "creator").is_err());
     }
     #[test]
     fn records_follow_game_creator_and_library_but_survive_version_changes() {

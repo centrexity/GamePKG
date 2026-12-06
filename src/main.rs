@@ -57,6 +57,10 @@ enum Command {
         no_optimize: bool,
         #[arg(long)]
         copy_output: bool,
+        #[arg(long)]
+        build_jobs: Option<u8>,
+        #[arg(long)]
+        build_low_priority: Option<u8>,
     },
     /// Export a built game as a self-contained browser player.
     WebExport {
@@ -121,6 +125,8 @@ enum Command {
         id: String,
         #[command(flatten)]
         launch: gamepkg::launch_options::LaunchArgs,
+        #[command(flatten)]
+        split: gamepkg::launch_options::SplitArgs,
         /// Explicit runtime choice; otherwise use the installed native build.
         #[arg(long,value_parser=["native","wasm"])]
         target: Option<String>,
@@ -224,13 +230,22 @@ fn main() -> Result<()> {
             shader_backend,
             no_optimize,
             copy_output,
+            build_jobs,
+            build_low_priority,
         } => {
             let compile = if copy_output {
                 gamepkg::build_worker::compile_transport
             } else {
                 gamepkg::build_worker::compile
             };
-            compile(&store, &output, &shader_backend, !no_optimize)?;
+            compile(
+                &store,
+                &output,
+                &shader_backend,
+                !no_optimize,
+                build_jobs,
+                build_low_priority,
+            )?;
         }
         Command::WebExport { id, output } => {
             gamepkg::web_export::export(&gamepkg::registry::default_root()?, &id, &output)?;
@@ -388,11 +403,13 @@ fn main() -> Result<()> {
         Command::Run {
             id,
             launch,
+            split,
             target,
             frames,
             rom,
             game_data,
         } => {
+            split.validate()?;
             if let Some(path) = game_data {
                 let root = gamepkg::registry::default_root()?;
                 gamepkg::game_data::remember_for_game(&root, &id, &path)?;
@@ -411,11 +428,12 @@ fn main() -> Result<()> {
                     &rom,
                     &gamepkg::settings::load()?,
                     launch,
+                    split,
                 );
             }
             anyhow::ensure!(
-                launch.is_empty(),
-                "Graphics launch flags require native Play"
+                launch.is_empty() && split.split.is_none(),
+                "Graphics and split-screen launch flags require native Play"
             );
             let mut game = gamepkg::runtime::Game::load_target(&root, &id, &rom)?;
             if let Some(count) = frames {

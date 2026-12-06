@@ -9,7 +9,7 @@ use super::{
     AiSnapshot, Backend, CallbackSink, Error, Frame, Result as ServiceResult, Session, ViSnapshot,
     WindowCommand, WindowState,
 };
-use crate::manifest::Manifest;
+use crate::{manifest::Manifest, window_control::PresentationMode};
 use anyhow::{ensure, Context, Result};
 use eframe::{egui, egui_wgpu, wgpu};
 use egui_winit::winit::{
@@ -41,6 +41,10 @@ pub struct Options {
     pub microphone_approved: bool,
     /// Already resolved immutable preferences for the native game.
     pub launch: crate::launch_options::LaunchArgs,
+    /// Host-owned pane geometry. Games only see their own ordinary window.
+    pub split: crate::launch_options::SplitArgs,
+    /// Saved vendor-neutral presentation preference loaded by the launcher.
+    pub presentation: PresentationMode,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -57,6 +61,8 @@ impl Default for Options {
             volume: 50,
             microphone_approved: false,
             launch: Default::default(),
+            split: Default::default(),
+            presentation: PresentationMode::Fixed,
         }
     }
 }
@@ -64,6 +70,7 @@ struct WindowBackend {
     desktop: Desktop,
     window: Arc<Window>,
     closed: bool,
+    split: crate::launch_options::SplitArgs,
 }
 impl WindowBackend {
     fn observed(&self) -> WindowState {
@@ -79,6 +86,17 @@ impl WindowBackend {
 }
 impl Backend for WindowBackend {
     fn window(&mut self, command: WindowCommand) -> ServiceResult<()> {
+        // Split panes are host-owned geometry. A guest may still issue its
+        // normal fullscreen/resize calls; they are inert so the layout cannot
+        // break other instances and no game code needs to know about split mode.
+        if self.split.split.is_some()
+            && matches!(
+                command,
+                WindowCommand::Fullscreen(_) | WindowCommand::Resize(_, _)
+            )
+        {
+            return Ok(());
+        }
         match command {
             WindowCommand::Fullscreen(value) => self.window.set_fullscreen(
                 value.then(|| Fullscreen::Borderless(self.window.current_monitor())),
@@ -249,12 +267,34 @@ impl Driver {
     }
 }
 
+/// Adaptive presentation is vendor-neutral: use the variable-refresh-friendly
+/// present mode when the surface advertises it, otherwise let wgpu's safe
+/// automatic VSync fallback choose a supported mode.
+fn adaptive_present_mode(
+    surface: &wgpu::Surface<'_>,
+    adapter: &wgpu::Adapter,
+) -> wgpu::PresentMode {
+    if surface
+        .get_capabilities(adapter)
+        .present_modes
+        .contains(&wgpu::PresentMode::FifoRelaxed)
+    {
+        wgpu::PresentMode::FifoRelaxed
+    } else {
+        wgpu::PresentMode::AutoVsync
+    }
+}
+
 struct Running {
     driver: Driver,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     state: egui_wgpu::RenderState,
     config: wgpu::SurfaceConfiguration,
+    adaptive_present_mode: wgpu::PresentMode,
+    /// Last presentation intent applied or reported to the launcher. The saved
+    /// initial value is not reported again; later committed changes are.
+    announced_presentation: PresentationMode,
     context: egui::Context,
     gui: egui_winit::State,
     input: super::winit_input::Provider,
@@ -282,18 +322,48 @@ struct App {
 impl App {
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<Running> {
         let options = &self.options;
-        let attributes = Window::default_attributes()
+        let initial_presentation = options.presentation;
+        // Use one monitor observation for both size and origin; the fallback
+        // keeps headless/minimal compositors deterministic.
+        let (screen_origin, screen_size) = event_loop
+            .primary_monitor()
+            .or_else(|| event_loop.available_monitors().next())
+            .map_or(
+                (
+                    egui_winit::winit::dpi::PhysicalPosition::new(0, 0),
+                    egui_winit::winit::dpi::PhysicalSize::new(1280, 720),
+                ),
+                |monitor| (monitor.position(), monitor.size()),
+            );
+        let (width, height, position) =
+            match options.split.rect((screen_size.width, screen_size.height)) {
+                Some((x, y, width, height)) => (
+                    width,
+                    height,
+                    Some(egui_winit::winit::dpi::PhysicalPosition::new(
+                        screen_origin.x + x,
+                        screen_origin.y + y,
+                    )),
+                ),
+                None => (options.width, options.height, None),
+            };
+        let split_active = options.split.split.is_some();
+        let mut attributes = Window::default_attributes()
             .with_title(format!(
                 "{} — GamePKG {}",
                 options.title,
                 env!("CARGO_PKG_VERSION")
             ))
             .with_visible(options.visible)
-            .with_inner_size(egui_winit::winit::dpi::PhysicalSize::new(
-                options.width,
-                options.height,
-            ))
-            .with_fullscreen(options.fullscreen.then_some(Fullscreen::Borderless(None)));
+            .with_inner_size(egui_winit::winit::dpi::PhysicalSize::new(width, height))
+            .with_decorations(!split_active)
+            .with_resizable(!split_active)
+            .with_fullscreen(
+                (!split_active && options.fullscreen).then_some(Fullscreen::Borderless(None)),
+            );
+        if let Some(position) = position {
+            attributes = attributes.with_position(position);
+        }
         let window = Arc::new(event_loop.create_window(attributes)?);
         window.set_ime_allowed(true);
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -326,11 +396,12 @@ impl App {
             None,
         ))?;
         let mut config = surface
-            .get_default_config(&adapter, options.width, options.height)
+            .get_default_config(&adapter, width, height)
             .context("Vulkan presentation unavailable")?;
         // Existing rendering work is retained. Presentation synchronization does
         // not alter game timers or impose an instruction/frame watchdog.
         config.present_mode = wgpu::PresentMode::Fifo;
+        let adaptive_present_mode = adaptive_present_mode(&surface, &adapter);
         surface.configure(&device, &config);
         let renderer = egui_wgpu::Renderer::new(&device, config.format, None, 1, false);
         let state = egui_wgpu::RenderState {
@@ -374,7 +445,7 @@ impl App {
             options.graphics_memory,
             options.samples,
         )?;
-        let controllers = super::controllers::Provider::new()
+        let controllers = super::controllers::Provider::new(options.split)
             .ok()
             .map(|p| Rc::new(RefCell::new(p)));
         if let Some(provider) = &controllers {
@@ -387,6 +458,7 @@ impl App {
             desktop,
             window: window.clone(),
             closed: false,
+            split: options.split,
         };
         let proxy = self.proxy.clone();
         let wake = move || {
@@ -431,6 +503,9 @@ impl App {
         if let Driver::Pipe(owner) = &mut driver {
             connect_window(&mut owner.host)?;
         }
+        if let Some(tick) = driver.host().tick.as_mut() {
+            tick.set_initial_presentation(initial_presentation);
+        }
         #[cfg(all(feature = "gui", target_os = "linux", target_arch = "x86_64"))]
         if picker.is_some() {
             if let Some(tick) = driver.host().tick.as_mut() {
@@ -443,6 +518,8 @@ impl App {
             surface,
             state,
             config,
+            adaptive_present_mode,
+            announced_presentation: initial_presentation,
             context,
             gui,
             input: Default::default(),
@@ -523,10 +600,26 @@ impl App {
         if size.width == 0 || size.height == 0 {
             return Ok(false);
         }
-        let mode = match running.driver.host().tick.as_ref().map(|tick| tick.vsync) {
-            Some(false) => wgpu::PresentMode::AutoNoVsync,
+        let presentation = running
+            .driver
+            .host()
+            .tick
+            .as_ref()
+            .map(|tick| tick.presentation);
+        let mode = match presentation {
+            Some(PresentationMode::Adaptive) => running.adaptive_present_mode,
+            Some(PresentationMode::Uncapped) => wgpu::PresentMode::AutoNoVsync,
             _ => wgpu::PresentMode::Fifo,
         };
+        if let Some(presentation) = presentation {
+            if presentation != running.announced_presentation {
+                running.announced_presentation = presentation;
+                // The launcher persists committed changes for the next launch.
+                // This is the same trusted runtime status channel used for the
+                // first-frame and achievement markers.
+                println!("GamePKG presentation {}", presentation.wire());
+            }
+        }
         if running.config.width != size.width
             || running.config.height != size.height
             || running.config.present_mode != mode

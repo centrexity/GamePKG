@@ -917,6 +917,14 @@ impl Game {
             store.data_mut().window.observe_vsync(vsync);
         }
     }
+    pub fn observe_window_presentation(
+        &mut self,
+        presentation: Option<crate::window_control::PresentationMode>,
+    ) {
+        if let Some(store) = &mut self.store {
+            store.data_mut().window.observe_presentation(presentation);
+        }
+    }
     /// Update actual client-area pixels; absent for headless/embedded hosts.
     pub fn observe_window_size(&mut self, size: Option<[u32; 2]>) {
         if let Some(store) = &mut self.store {

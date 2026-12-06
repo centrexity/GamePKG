@@ -26,6 +26,31 @@ mod snapshot_shortcut_tests {
     }
 }
 #[cfg(test)]
+mod build_scheduling_settings_tests {
+    use super::*;
+
+    #[test]
+    fn old_settings_default_to_four_jobs_and_low_priority() {
+        let settings: Settings = toml::from_str("format_version=1").unwrap();
+        assert_eq!(settings.build_cargo_jobs, 4);
+        assert!(settings.build_low_priority);
+
+        let mut changed = settings.clone();
+        changed.build_cargo_jobs = 2;
+        changed.build_low_priority = false;
+        changed.validate().unwrap();
+        let restored: Settings = toml::from_str(&toml::to_string(&changed).unwrap()).unwrap();
+        assert_eq!(restored, changed);
+        assert!(!restored.build_low_priority);
+
+        for jobs in [0u8, 65, u8::MAX] {
+            let mut invalid = changed.clone();
+            invalid.build_cargo_jobs = jobs;
+            assert!(invalid.validate().is_err());
+        }
+    }
+}
+#[cfg(test)]
 mod native_camera_settings_tests {
     use super::*;
 
@@ -62,6 +87,12 @@ pub struct Settings {
     pub render_max_width: u32,
     pub render_max_height: u32,
     pub optimize_builds: bool,
+    /// Cargo jobs used while compiling a game. Lower values reduce peak CPU,
+    /// memory and linker pressure; the host build is configured separately.
+    pub build_cargo_jobs: u8,
+    /// Run game compiler processes at a lower OS priority so the desktop stays
+    /// responsive during a build.
+    pub build_low_priority: bool,
     pub dark_mode: bool,
     pub ui_scale_percent: u16,
     pub slang_directory: String,
@@ -99,6 +130,8 @@ impl Default for Settings {
             render_max_width: 1920,
             render_max_height: 1080,
             optimize_builds: true,
+            build_cargo_jobs: 4,
+            build_low_priority: true,
             dark_mode: true,
             ui_scale_percent: 100,
             slang_directory: String::new(),
@@ -162,6 +195,9 @@ impl Settings {
         }
         if !(80..=160).contains(&self.ui_scale_percent) {
             bail!("Interface size must be 80–160 percent");
+        }
+        if !(1..=64).contains(&self.build_cargo_jobs) {
+            bail!("Game build jobs must be 1–64");
         }
         if self.format_version != 1 {
             bail!("unsupported settings version");

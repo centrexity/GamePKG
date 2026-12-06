@@ -1689,6 +1689,93 @@ fn tick_vsync_preference_requires_a_fresh_action_and_commits_only_on_success() {
     host.call(70, &frame, 0).unwrap();
 }
 
+#[cfg(feature = "gui")]
+#[test]
+fn host_initial_presentation_is_visible_before_the_first_game_tick() {
+    let mut host = host();
+    let manifest = crate::manifest::Manifest::parse(
+        format!(
+            "native_services = true\nnative_service_entry = \"game_tick\"\n{}",
+            include_str!("../../examples/minimal/manifest.toml")
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut tick = tick_services::Services::new(&manifest).unwrap();
+    tick.set_initial_presentation(crate::window_control::PresentationMode::Adaptive);
+    host.tick = Some(tick);
+    host.observe_window(WindowState {
+        width: 640,
+        height: 480,
+        focused: true,
+        ..Default::default()
+    });
+    let call = |operation: u32, value: u32| [operation.to_le_bytes(), value.to_le_bytes()].concat();
+    let enabled = 1u32.to_le_bytes().to_vec();
+
+    host.call(40, &[], 40).unwrap();
+    assert_eq!(host.call(71, &call(11, 0), 4), Ok(enabled.clone()));
+    // 1 = availability, 2 = adaptive. The saved preference is already
+    // committed without predicting a staged game request.
+    assert_eq!(host.call(71, &call(11, 2), 4), Ok(enabled));
+    assert_eq!(
+        host.tick.as_ref().unwrap().presentation,
+        crate::window_control::PresentationMode::Adaptive
+    );
+}
+
+#[test]
+fn tick_presentation_preference_is_vendor_neutral_and_gesture_gated() {
+    let mut host = host();
+    let manifest = crate::manifest::Manifest::parse(
+        format!(
+            "native_services = true\nnative_service_entry = \"game_tick\"\n{}",
+            include_str!("../../examples/minimal/manifest.toml")
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    host.tick = Some(tick_services::Services::new(&manifest).unwrap());
+    host.observe_window(WindowState {
+        width: 640,
+        height: 480,
+        focused: true,
+        ..Default::default()
+    });
+    let frame = [0u32.to_le_bytes(), 0u32.to_le_bytes()].concat();
+    let call = |operation: u32, value: u32| [operation.to_le_bytes(), value.to_le_bytes()].concat();
+    let enabled = 1u32.to_le_bytes().to_vec();
+    let disabled = vec![0; 4];
+
+    assert_eq!(host.call(71, &call(12, 1), 4), Err(Error::Denied));
+    host.call(40, &[], 40).unwrap();
+    assert_eq!(host.call(71, &call(11, 0), 4), Ok(enabled.clone()));
+    assert_eq!(host.call(71, &call(11, 1), 4), Ok(enabled.clone()));
+    assert_eq!(host.call(71, &call(11, 2), 4), Ok(disabled.clone()));
+    assert_eq!(host.call(71, &call(12, 1), 4), Ok(disabled.clone()));
+    host.call(70, &frame, 0).unwrap();
+
+    let keyboard = host.input_backend().connect(1, 1, 1).unwrap();
+    host.input_backend().submit(Event {
+        device: keyboard,
+        kind: 1,
+        code: 40,
+        ..Default::default()
+    });
+    host.call(40, &[], 40 * 8).unwrap();
+    assert_eq!(host.call(71, &call(12, 1), 4), Ok(enabled.clone()));
+    assert_eq!(host.call(71, &call(11, 2), 4), Ok(disabled)); // No staged prediction.
+    host.backend().busy = true;
+    assert_eq!(host.call(70, &frame, 0), Err(Error::Busy));
+    host.backend().busy = false;
+    host.call(40, &[], 40).unwrap();
+    assert_eq!(host.call(71, &call(11, 1), 4), Ok(enabled.clone()));
+    host.call(70, &frame, 0).unwrap();
+    host.call(40, &[], 40).unwrap();
+    assert_eq!(host.call(71, &call(11, 2), 4), Ok(enabled));
+    host.call(70, &frame, 0).unwrap();
+}
+
 #[test]
 fn tick_compositor_validates_clip_and_primitive_records_atomically() {
     let mut host = host();

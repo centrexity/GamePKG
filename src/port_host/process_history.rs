@@ -12,6 +12,7 @@ use std::{
 pub(super) enum HistoryEvent {
     Presented,
     Achievement(usize),
+    Presentation(crate::window_control::PresentationMode),
 }
 
 pub(super) fn record_history(
@@ -29,6 +30,7 @@ pub(super) fn record_history(
                 history.tick(&std::mem::take(&mut pending).into_iter().collect::<Vec<_>>())?;
             }
             Ok(HistoryEvent::Presented) => {}
+            Ok(HistoryEvent::Presentation(_)) => {}
             Ok(HistoryEvent::Achievement(index)) => {
                 if let Some(id) = signed_achievements.get(index) {
                     if started {
@@ -68,6 +70,15 @@ pub(super) fn read_game_output(
                     let line = line.strip_suffix(b"\r").unwrap_or(&line);
                     if line == marker {
                         notify(HistoryEvent::Presented);
+                    } else if let Some(mode) = line
+                        .strip_prefix(b"GamePKG presentation ")
+                        .filter(|text| text.len() == 1)
+                        .and_then(|text| text[0].checked_sub(b'0'))
+                        .and_then(|wire| {
+                            crate::window_control::PresentationMode::from_wire(u32::from(wire))
+                        })
+                    {
+                        notify(HistoryEvent::Presentation(mode));
                     } else if let Some(index) = line
                         .strip_prefix(b"GamePKG achievement ")
                         .and_then(|text| std::str::from_utf8(text).ok())
@@ -120,6 +131,25 @@ mod tests {
             signaled = true
         });
         assert!(signaled);
+    }
+
+    #[test]
+    fn presentation_marker_accepts_only_known_single_digit_modes() {
+        let log = Arc::new(Mutex::new(VecDeque::new()));
+        let data = b"GamePKG presentation 1\nGamePKG presentation 3\nGamePKG presentation 01\nGamePKG presentation 2\r\n";
+        let mut modes = Vec::new();
+        read_game_output(&data[..], &log, b"never", |event| {
+            if let HistoryEvent::Presentation(mode) = event {
+                modes.push(mode);
+            }
+        });
+        assert_eq!(
+            modes,
+            vec![
+                crate::window_control::PresentationMode::Adaptive,
+                crate::window_control::PresentationMode::Uncapped
+            ]
+        );
     }
 
     #[test]

@@ -320,12 +320,19 @@ returns `Unsupported`, rather than guessing an XInput slot.
 The generated compatibility client also exposes the committed desktop VSync
 preference through tick operation 71 (`window_control` operations 9/10). Rust
 offers `window_vsync_preference()` and `window_set_vsync(enabled)`; C offers
-`gamepkg_window_vsync_preference()` and `gamepkg_window_set_vsync()`. Reads
-need no gesture and never predict a staged write. Writes require a fresh action,
-stage one preference, and commit only when that game tick succeeds; a failed
-tick discards the request. Hosts without a readable desktop preference or an
-active tick service report unavailable/denied. No window, surface or swapchain
-handle is exposed: the host owns presentation and applies the committed choice.
+`gamepkg_window_vsync_preference()` and `gamepkg_window_set_vsync()`. The same
+client exposes a vendor-neutral presentation preference through operations
+11/12: `Fixed`, `Adaptive`, or `Uncapped`. `Adaptive` asks the host for a
+variable-refresh-compatible presentation mode when one is available; no vendor,
+driver, monitor or swap-chain identity reaches the game. Reads need no gesture
+and never predict a staged write. Writes require a fresh action, stage one
+preference, and commit only when that game tick succeeds; a failed tick discards
+the request. Hosts without a readable desktop preference or an active tick
+service report unavailable/denied. No window, surface or swapchain handle is
+exposed: the host owns presentation and applies the committed choice. The
+native compatibility launcher loads the saved mode before the first tick,
+applies a committed change to its live Vulkan surface, and persists it per
+signed game, creator and library.
 
 ## Media
 
@@ -1216,8 +1223,15 @@ recompiles the same source with `lto=fat`, `embed-bitcode=yes` and
 compiled trusted client/bootstrap, local runtime and lockdown. Both passes use
 `panic=abort`, an explicit target and the same opt-level/target-cpu policy;
 pass 1 keeps `lto=off` and `embed-bitcode=no`. Native optimization uses
-opt-level 3 and the native CPU only for a matching host/target. A final
-linked-binary audit runs before the receipt is created. Bounds traps and
+opt-level 3 and the native CPU only for a matching host/target. The receipt
+records both argument lists and every launch rechecks that pass 2 still requests
+fat LTO with one codegen unit. The optimized compilation consumes its bitcode;
+the final link audit rejects any bitcode section that survives. The final link
+keeps LTO off because the guest object imports a closed runtime vocabulary that
+final-link LTO would internalize away. Imports are audited while the symbol
+table is present; a pinned `llvm-strip --strip-all` then removes all symbols and
+debug info and the final bytes are checked again. Non-Windows targets link as a
+fixed ET_EXEC image with `-no-pie` instead of ASLR. Bounds traps and
 allocation imports use an exact closed compiler-runtime vocabulary, never a
 Rust namespace exemption. Their definitions remain reserved.
 The i686 COFF audit accepts the MinGW stack probe alias `__alloca` only as

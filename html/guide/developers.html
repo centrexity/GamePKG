@@ -96,11 +96,25 @@ the updated source-built host; released 0.1.17 hosts lack this call.</p>
 <li><code>window_set_vsync(enabled)</code> requests the next-launch preference with a fresh
   user action. A successful tick commits the request; a failed tick discards it.
   Restart the game to apply it. Preferences are scoped by game, creator and
-  library, and default to enabled for older window records. OpenGL configures its
-  swap interval; Vulkan selects strict FIFO when enabled and automatic non-VSync
-  presentation when disabled.
-  Drivers and compositors control final presentation; Vulkan can fall back to a
-  supported mode. Browser and headless hosts offer no desktop VSync preference.</li>
+  library, and default to enabled for older window records.</li>
+<li><code>window_presentation_mode()</code> reads the committed vendor-neutral
+  presentation preference as <code>Fixed</code>, <code>Adaptive</code>, or
+  <code>Uncapped</code>. <code>Adaptive</code> requests a variable-refresh-compatible
+  mode when the host and display support one; it never names a vendor or driver.</li>
+<li><code>window_set_presentation_mode(mode)</code> stages the same next-launch
+  preference with a fresh user action. OpenGL configures its swap interval;
+  Vulkan selects FIFO for fixed, FifoRelaxed/AutoVsync fallback for adaptive,
+  and AutoNoVsync for uncapped. Desktop game windows load the saved mode before
+  the first tick and save committed changes for later launches; native
+  compatibility windows also apply them to the live Vulkan surface. Drivers and
+  compositors control final presentation. Browser and headless hosts offer no
+  desktop presentation preference.</li>
+<li>Ports should read the saved mode at startup and write only from the fresh
+  action that accepts a menu choice:
+  <code>window_presentation_mode() == Some(PresentationMode::Adaptive)</code>
+  then <code>window_set_presentation_mode(PresentationMode::Adaptive)</code>.
+  Do not write every tick or from a held input. Keep the legacy
+  <code>window_set_vsync</code> helpers for fixed/uncapped compatibility.</li>
 <li><code>window_preview_active()</code> reads whether a permitted, committed host preview is
   outstanding. It does not predict a start, Keep, Revert or close staged during
   the current tick. The host's expiry is visible on the tick it occurs. Reads

@@ -1,3 +1,4 @@
+use crate::launch_options::SplitArgs;
 use crate::manifest::{Manifest, NativeGraphics};
 #[cfg(target_os = "linux")]
 use crate::port_host::owner::VerifiedAssets;
@@ -262,16 +263,25 @@ pub(super) fn ready_verified(
     verified_executable(root, manifest, identity, None).is_ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn play_entry_authenticated(
     root: &Path,
     verified: InstalledVerified,
     supplied: &[PathBuf],
     settings: &crate::settings::Settings,
     graphics: crate::launch_options::LaunchArgs,
+    split: SplitArgs,
     saved: Option<crate::launch_options::LaunchOptions>,
     smoke: bool,
 ) -> Result<()> {
     settings.validate()?;
+    split.validate()?;
+    let instances = split.instances();
+    ensure!(
+        !smoke || instances == 1,
+        "split screen is not available for build checks"
+    );
+    ensure!(u64::from(instances) <= 8, "native session limit reached");
     let id = verified.manifest.id.clone();
     let build_lock = crate::build::BuildChange::read(root, &id)?;
     #[cfg(target_os = "linux")]
@@ -281,14 +291,35 @@ pub(super) fn play_entry_authenticated(
     let (manifest, _identity, _package, _snapshot, receipt, bytes) =
         prepared_authenticated(root, verified, Some(settings))?;
     super::require_compatibility(&manifest)?;
+    let presentation = match crate::window_preferences::Session::open(
+        root,
+        &manifest.id,
+        &manifest.creator_key,
+    ) {
+        Ok(session) => session.preferences.presentation(),
+        Err(error) => {
+            eprintln!(
+                "GamePKG could not load saved window settings; using default presentation: {error:#}"
+            );
+            Default::default()
+        }
+    };
+    let required_memory = manifest
+        .limits
+        .hard_memory_bytes
+        .checked_mul(u64::from(instances))
+        .ok_or_else(|| anyhow::anyhow!("split-screen memory requirement is too large"))?;
     ensure!(
-        manifest.limits.hard_memory_bytes <= settings.memory_ceiling_mib * 1048576,
-        "increase the memory ceiling in Settings to at least {} MiB for this game",
-        manifest.limits.hard_memory_bytes.div_ceil(1048576)
+        required_memory <= settings.memory_ceiling_mib * 1048576,
+        "increase the memory ceiling in Settings to at least {} MiB for {} split-screen instance(s)",
+        required_memory.div_ceil(1048576),
+        instances
     );
     let roms = selected_roms(root, &manifest, supplied)?;
-    let options = NativeLaunch {
+    let base_options = NativeLaunch {
         graphics,
+        split,
+        presentation,
         saved,
         visible: !smoke,
         mute_audio: settings.mute_audio || smoke,
@@ -296,59 +327,97 @@ pub(super) fn play_entry_authenticated(
     };
     let artifact = Artifact::from_verified_cache(manifest.clone(), receipt, bytes)?;
     #[cfg(target_os = "linux")]
-    let mut process = {
-        let assets = if manifest.native_service_entry.is_game_tick() {
-            VerifiedAssets::stage(&mut package, &identity.tree_identity)?
-        } else {
-            None
-        };
-        let game_data = if let Some(data) = &manifest.game_data {
-            let path = crate::game_data::load(root, &manifest)?.context(
-                "select the required game-data folder in the library or use --game-data",
-            )?;
-            crate::game_data::open_native_directories(data, &path)?
-        } else {
-            Vec::new()
-        };
-        Process::start_in_process_with_data(
-            &artifact,
-            root,
-            roms,
-            manifest
-                .permissions
-                .save
-                .then_some((root, manifest.native_save_quota())),
-            assets.as_ref(),
-            game_data,
-            options,
-        )?
+    let assets = if manifest.native_service_entry.is_game_tick() {
+        VerifiedAssets::stage(&mut package, &identity.tree_identity)?
+    } else {
+        None
     };
-    #[cfg(windows)]
-    let mut process = Process::start_windows(&artifact, root, roms, options)?;
+    #[cfg(target_os = "linux")]
+    let game_data = if let Some(data) = &manifest.game_data {
+        let path = crate::game_data::load(root, &manifest)?
+            .context("select the required game-data folder in the library or use --game-data")?;
+        crate::game_data::open_native_directories(data, &path)?
+    } else {
+        Vec::new()
+    };
+    #[cfg(target_os = "linux")]
+    let save = manifest
+        .permissions
+        .save
+        .then_some((root, manifest.native_save_quota()));
+    let mut processes = Vec::with_capacity(usize::from(instances));
+    for index in 0..instances {
+        let mut options = base_options;
+        options.split = if instances == 1 {
+            split
+        } else {
+            SplitArgs::for_instance(instances, index)
+        };
+        let pane_roms = roms
+            .iter()
+            .map(|rom| rom.try_clone())
+            .collect::<std::io::Result<Vec<_>>>()
+            .context("duplicate ROM handles for split screen")?;
+        #[cfg(target_os = "linux")]
+        {
+            let pane_data = game_data
+                .iter()
+                .map(|directory| directory.try_clone())
+                .collect::<std::io::Result<Vec<_>>>()
+                .context("duplicate game-data handles for split screen")?;
+            processes.push(Process::start_in_process_with_data(
+                &artifact,
+                root,
+                pane_roms,
+                save,
+                assets.as_ref(),
+                pane_data,
+                options,
+            )?);
+        }
+        #[cfg(windows)]
+        {
+            processes.push(Process::start_windows(&artifact, root, pane_roms, options)?);
+        }
+    }
     drop(build_lock);
     let start = Instant::now();
-    loop {
-        if let Some(code) = process.poll()? {
+    while !processes.is_empty() {
+        let mut index = 0;
+        while index < processes.len() {
+            if let Some(code) = processes[index].poll()? {
+                ensure!(
+                    code == 0
+                        && !smoke
+                        && (!manifest.uses_service_runtime()
+                            || processes[index].first_frame_presented()),
+                    "native game (pane {}) exited before expected completion ({code}): {}",
+                    index + 1,
+                    processes[index].diagnostics()
+                );
+                processes.remove(index);
+                continue;
+            }
+            if smoke && processes[index].first_frame_presented() {
+                processes[index].stop()?;
+                processes.remove(index);
+                continue;
+            }
             ensure!(
-                code == 0
-                    && !smoke
-                    && (!manifest.uses_service_runtime() || process.first_frame_presented()),
-                "native game exited before expected completion ({code}): {}",
-                process.diagnostics()
+                processes[index].first_frame_presented()
+                    || start.elapsed() < Duration::from_secs(60),
+                "native game (pane {}) failed to present: {}",
+                index + 1,
+                processes[index].diagnostics()
             );
-            return Ok(());
+            index += 1;
         }
-        if smoke && process.first_frame_presented() {
-            process.stop()?;
-            return Ok(());
+        if processes.is_empty() {
+            break;
         }
-        ensure!(
-            process.first_frame_presented() || start.elapsed() < Duration::from_secs(60),
-            "native game failed to present: {}",
-            process.diagnostics()
-        );
         std::thread::sleep(Duration::from_millis(10));
     }
+    Ok(())
 }
 
 fn selected_roms(root: &Path, manifest: &Manifest, supplied: &[PathBuf]) -> Result<Vec<fs::File>> {
@@ -453,8 +522,17 @@ mod linux_tests {
             plan: plan(manifest).unwrap(),
             cpu: "portable".into(),
             toolchain: "00".repeat(32),
-            arguments: Vec::new(),
-            optimized_arguments: Vec::new(),
+            arguments: preparation::strings(&plan(manifest).unwrap().arguments()),
+            optimized_arguments: preparation::strings(
+                &preparation::optimized_arguments(&plan(manifest).unwrap()).unwrap(),
+            ),
+            link_arguments: preparation::strings(
+                &preparation::link_arguments(&plan(manifest).unwrap()).unwrap(),
+            ),
+            strip_arguments: preparation::FINAL_STRIP_ARGUMENTS
+                .iter()
+                .map(|argument| (*argument).into())
+                .collect(),
             runtime: "11".repeat(32),
             shader_preparation: Vec::new(),
             binary: crate::verify::digest(binary),
@@ -586,11 +664,39 @@ mod linux_tests {
             &[],
             &settings,
             Default::default(),
+            Default::default(),
             None,
             true
         )
         .is_err());
         assert_eq!(crate::source::scan_probe::count(), 0);
+    }
+
+    #[test]
+    fn split_screen_checks_the_multiplied_memory_ceiling_before_launch() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = &temp.path().join("library");
+        let id = "com.gamepkg.play-split-memory";
+        stage_fake_build(root, id);
+        let settings = crate::settings::Settings {
+            memory_ceiling_mib: 32,
+            mute_audio: true,
+            ..Default::default()
+        };
+        let error = play_entry_authenticated(
+            root,
+            crate::registry::installed_authenticated(root, id).unwrap(),
+            &[],
+            &settings,
+            Default::default(),
+            SplitArgs::for_supervisor(4),
+            None,
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("increase the memory ceiling"));
+        assert!(error.contains("4 split-screen instance(s)"));
     }
 
     #[test]
@@ -829,6 +935,7 @@ min_bytes = 1
                 crate::registry::installed_authenticated(root, &manifest.id).unwrap(),
                 &[],
                 &settings,
+                Default::default(),
                 Default::default(),
                 None,
                 true,

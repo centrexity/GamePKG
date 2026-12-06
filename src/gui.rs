@@ -59,6 +59,7 @@ pub struct App {
     data_paths: HashMap<String, String>,
     network_drafts: HashMap<String, multiplayer::Draft>,
     launch_drafts: HashMap<String, crate::launch_options::LaunchOptions>,
+    split_count: Option<u8>,
     rom_path: String,
     rom_game: Option<String>,
     rom_identity: Option<String>,
@@ -88,6 +89,7 @@ pub struct App {
     game_window_closing: bool,
     window_preferences: Option<crate::window_preferences::Session>,
     startup_vsync: Option<bool>,
+    startup_presentation: Option<crate::window_control::PresentationMode>,
     window_preferences_active: bool,
     pending_window_maximize: bool,
     source_input: source_input::Capture,
@@ -127,6 +129,10 @@ impl App {
             .as_ref()
             .filter(|_| self.game_window)
             .map(|session| session.preferences.vsync);
+        self.startup_presentation = session
+            .as_ref()
+            .filter(|_| self.game_window)
+            .map(|session| session.preferences.presentation());
         self.pending_window_maximize = session
             .as_ref()
             .is_some_and(|session| session.preferences.maximized);
@@ -140,10 +146,12 @@ impl App {
             .unwrap_or_default();
         let settled = !self.source_window.resize_pending(ctx, requested);
         if self.window_preferences_active {
-            if let (Some(vsync), Some(session)) =
-                (requested.vsync, self.window_preferences.as_mut())
-            {
-                session.preferences.vsync = vsync;
+            if let Some(session) = self.window_preferences.as_mut() {
+                if let Some(mode) = requested.presentation {
+                    session.preferences.set_presentation(mode);
+                } else if let Some(vsync) = requested.vsync {
+                    session.preferences.set_vsync(vsync);
+                }
             }
         }
         let confirmation = if settled {
@@ -898,6 +906,7 @@ impl eframe::App for App {
                     }
                     game.observe_fullscreen(ctx.input(|i| i.viewport().fullscreen));
                     game.observe_window_vsync(self.startup_vsync);
+                    game.observe_window_presentation(self.startup_presentation);
                     let physical_scale = ctx.pixels_per_point();
                     game.observe_window_size(if self.game_window {
                         ctx.input(|input| {
@@ -1494,6 +1503,10 @@ impl eframe::App for App {
                     ui.checkbox(&mut self.settings_draft.optimize_builds,"Optimize new builds");
                     ui.label("High optimization for this computer: level 3, native CPU tuning, and Rust link-time optimization.");
                     ui.label("Applies on Build/Rebuild; existing compiled games are kept.");
+                    ui.horizontal(|ui| { ui.label("Cargo jobs while building games");ui.add(egui::DragValue::new(&mut self.settings_draft.build_cargo_jobs).range(1..=64)); });
+                    ui.label("Lower values keep compilation from using every core and all available memory.");
+                    ui.checkbox(&mut self.settings_draft.build_low_priority,"Build games at lower process priority");
+                    ui.label("Keeps the desktop responsive while a compiler or linker runs.");
                     ui.checkbox(&mut self.settings_draft.dark_mode,"Dark appearance");
                     ui.separator(); ui.heading("Sound");
                     ui.checkbox(&mut self.settings_draft.mute_audio,"Mute game audio");

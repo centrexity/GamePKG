@@ -12,7 +12,7 @@ fn legacy_defaults_and_explicit_engine_requirements_are_checked() {
     assert_eq!(legacy.engine_version, "^0.1.0");
     assert_eq!(legacy.save_schema, 1);
     for requirement in [
-        format!("={}", env!("CARGO_PKG_VERSION")),
+        format!("={}", gamepkg::manifest::ENGINE_VERSION),
         "^0.1".into(),
         "*".into(),
         ">=0.1.0, <0.2.0".into(),
@@ -24,7 +24,7 @@ fn legacy_defaults_and_explicit_engine_requirements_are_checked() {
         let manifest = Manifest::parse(text.as_bytes()).unwrap();
         assert_eq!(manifest.save_schema, 2);
     }
-    for requirement in ["", "garbage", ">=9.0.0", "<0.1.0"] {
+    for requirement in ["", "garbage", ">=9.0.0", ">=0.2.0", "<0.1.0"] {
         assert!(Manifest::parse(
             format!("engine_version = \"{requirement}\"\n{}", source()).as_bytes()
         )

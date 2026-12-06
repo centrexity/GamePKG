@@ -147,9 +147,9 @@ fn signed_legacy_package_and_valid_cached_executable_cannot_reach_build_play_or_
             "worker-build"
         });
         let result = if transport {
-            gamepkg::build_worker::compile_transport(&store, &out, "wgsl", true)
+            gamepkg::build_worker::compile_transport(&store, &out, "wgsl", true, None, None)
         } else {
-            gamepkg::build_worker::compile(&store, &out, "wgsl", true)
+            gamepkg::build_worker::compile(&store, &out, "wgsl", true, None, None)
         };
         assert!(result
             .unwrap_err()

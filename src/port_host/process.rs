@@ -37,11 +37,19 @@ use std::{
 pub struct NativeLaunch {
     #[command(flatten)]
     pub graphics: crate::launch_options::LaunchArgs,
+    /// Host-owned split-screen pane descriptor. Games never receive it.
+    #[command(flatten)]
+    pub split: crate::launch_options::SplitArgs,
     /// Host-owned preference loaded from the signed game identity. Kept here
     /// so the command line and op 67 cannot disagree after launch. It is never
     /// accepted from the child command line or a signed package.
     #[arg(skip)]
     pub saved: Option<crate::launch_options::LaunchOptions>,
+    /// Host-owned presentation intent loaded from the saved game-window
+    /// preference. The linked runtime applies it before the first game tick and
+    /// reports later committed changes back to the launcher.
+    #[arg(long, default_value = "fixed", value_parser = parse_presentation)]
+    pub presentation: crate::window_control::PresentationMode,
     #[arg(long)]
     pub visible: bool,
     #[arg(long)]
@@ -54,12 +62,26 @@ pub struct NativeLaunch {
     feature = "gui",
     any(windows, all(target_os = "linux", target_arch = "x86_64"))
 ))]
+fn parse_presentation(
+    value: &str,
+) -> std::result::Result<crate::window_control::PresentationMode, String> {
+    crate::window_control::PresentationMode::from_name(value)
+        .ok_or_else(|| "expected fixed, adaptive or uncapped".into())
+}
+
+#[cfg(all(
+    feature = "gui",
+    any(windows, all(target_os = "linux", target_arch = "x86_64"))
+))]
 impl NativeLaunch {
     pub(super) fn arguments(self, manifest: &crate::manifest::Manifest) -> Result<Vec<String>> {
         ensure!(self.volume <= 100, "audio volume must be 0–100");
+        self.split.validate()?;
         let base = self.saved.or(manifest.launch_options);
         let graphics = self.graphics.resolved(base)?;
         let mut args = graphics.arguments();
+        args.extend(self.split.arguments());
+        args.extend(["--presentation".into(), self.presentation.name().into()]);
         args.extend(["--volume".into(), self.volume.to_string()]);
         if self.visible {
             args.push("--visible".into());
@@ -529,5 +551,37 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "gui",
+    any(windows, all(target_os = "linux", target_arch = "x86_64"))
+))]
+mod tests {
+    use super::*;
+    use crate::window_control::PresentationMode;
+    use clap::Parser;
+
+    #[test]
+    fn native_launch_passes_the_saved_presentation_to_the_runtime() {
+        let launch =
+            NativeLaunch::try_parse_from(["game", "--presentation", "adaptive", "--visible"])
+                .unwrap();
+        assert_eq!(launch.presentation, PresentationMode::Adaptive);
+        let manifest = crate::manifest::Manifest::parse(
+            format!(
+                "native_services = true\nnative_service_entry = \"game_tick\"\n{}",
+                include_str!("../../examples/minimal/manifest.toml")
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let args = launch.arguments(&manifest).unwrap();
+        assert!(args
+            .windows(2)
+            .any(|pair| pair == ["--presentation", "adaptive"]));
+        assert!(NativeLaunch::try_parse_from(["game", "--presentation", "vendor"]).is_err());
     }
 }

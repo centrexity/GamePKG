@@ -36,6 +36,7 @@ fn main() -> anyhow::Result<()> {
     );
     let manifest = gamepkg::manifest::Manifest::parse(MANIFEST.as_bytes())?;
     let args = NativeLaunch::parse();
+    args.split.validate()?;
     let launch = args.graphics.resolved(manifest.launch_options)?;
     let grants = platform::grants(&manifest)?;
     ensure!(
@@ -66,6 +67,8 @@ fn main() -> anyhow::Result<()> {
         samples: SAMPLES,
         process_memory: PROCESS_MEMORY,
         launch,
+        split: args.split,
+        presentation: args.presentation,
         ..Options::default()
     };
     // Claim fixed address windows before the graphics driver starts.

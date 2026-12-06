@@ -107,11 +107,40 @@ Published 0.1.31 desktop hosts also provide:
 - `window_set_vsync(enabled)` requests the next-launch preference with a fresh
   user action. A successful tick commits the request; a failed tick discards it.
   Restart the game to apply it. Preferences are scoped by game, creator and
-  library, and default to enabled for older window records. OpenGL configures its
-  swap interval; Vulkan selects strict FIFO when enabled and automatic non-VSync
-  presentation when disabled.
+  library, and default to enabled for older window records.
+- `window_presentation_mode()` reads the committed vendor-neutral presentation
+  preference as `Fixed`, `Adaptive`, or `Uncapped`. `Adaptive` requests a
+  variable-refresh-compatible mode when the host and display support one; it
+  never names a display vendor or driver.
+- `window_set_presentation_mode(mode)` stages the same next-launch preference
+  with a fresh user action. It commits only on a successful tick.
+  OpenGL configures its swap interval; Vulkan selects FIFO for fixed,
+  FifoRelaxed/AutoVsync fallback for adaptive, and AutoNoVsync for uncapped.
+  Desktop game windows load the saved mode before the first tick and save a
+  committed change for later launches; native compatibility windows also apply
+  a committed change to the live Vulkan surface.
   Drivers and compositors control final presentation; Vulkan can fall back to a
-  supported mode. Browser and headless hosts offer no desktop VSync preference.
+  supported mode. Browser and headless hosts offer no desktop presentation
+  preference.
+
+Typical port use keeps the existing menu gesture and avoids vendor names:
+
+```rust
+let mut adaptive =
+    gamepkg::window_presentation_mode() == Some(gamepkg::PresentationMode::Adaptive);
+// Show `adaptive` in the game's settings menu. Only write from the fresh
+// action that accepts the menu choice, never from a held button or every tick.
+if menu_accepts_adaptive {
+    if gamepkg::window_set_presentation_mode(gamepkg::PresentationMode::Adaptive) {
+        adaptive = true;
+    }
+}
+```
+
+A native compatibility window applies the committed mode immediately and saves
+it for the next launch. The legacy `window_set_vsync(true/false)` helpers still
+work but narrow the choice to `Fixed`/`Uncapped`; use the presentation helpers
+for adaptive presentation.
 - `window_preview_active()` reads whether a permitted, committed host preview is
   outstanding. It does not predict a start, Keep, Revert or close staged during
   the current tick. The host's expiry is visible on the tick it occurs. Reads
@@ -170,10 +199,14 @@ open a browser. Older released hosts reject this new operation; rebuild from
 current source to use it.
 Operation 9 reads the committed desktop VSync preference: value 0 tests
 availability and value 1 reads enabled. Operation 10 requests disabled/enabled
-with value 0/1 and a fresh user action. These operations back the typed VSync
-helpers above and are unavailable to browser/headless hosts. Generated native
-Rust and C bindings expose the same `window_vsync_preference()` and
-`window_set_vsync(enabled)` helpers through the GamePKG compatibility layer,
+with value 0/1 and a fresh user action. Operation 11 reads the committed
+vendor-neutral presentation mode: value 0 tests availability, 1 fixed, 2
+adaptive, 3 uncapped. Operation 12 requests a presentation mode 0=fixed,
+1=adaptive, 2=uncapped. These operations back the typed helpers above and are
+unavailable to browser/headless hosts. Generated native Rust and C bindings
+expose the same `window_vsync_preference()`, `window_set_vsync(enabled)`,
+`window_presentation_mode()` and `window_set_presentation_mode(mode)` helpers
+through the GamePKG compatibility layer,
 using the checked tick service rather than a window or graphics handle.
 Fullscreen, close and homepage requests require a fresh key, pointer, controller or touch action;
 held buttons and repeated keys do not qualify. The return value means the host
@@ -447,6 +480,11 @@ engine_version = ">=0.1.13, <0.2.0"
 Title (256 bytes), description (4096 bytes, including optional newlines), author (128 bytes), homepage (2048 bytes), and up to eight genres (32 bytes each) are optional. Text is rendered literally, without HTML or Markdown. Control sequences and bidirectional formatting controls are rejected; descriptions can contain line breaks. Homepages use the same HTTPS/Tor URL rules as package links. Genre labels must be unique, ignoring case. Author is a self-reported display name; creator identity remains the signing key.
 
 Existing packages need none of these fields and keep their IDs as fallback titles. Metadata changes require a newly signed package and a higher game version. GamePKG 0.1.13 still reads older packages; update older hosts before importing packages or lists that use the new fields.
+
+The guest ABI version is independent of the host product version. Host-only
+features may advance the product version without invalidating signed games: the
+current guest ABI remains `0.1.38`, so requirements such as `^0.1.0` and
+`>=0.1.13, <0.2.0` continue to match.
 
 A `.gamepkglist` entry can also include `description = "..."` with the same text limits. Catalog titles and descriptions are unverified preview text; after installation the signed manifest supplies the displayed information. Importing descriptions downloads no games.
 

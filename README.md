@@ -25,7 +25,17 @@ engines, source trees and media handling.
 ## Quick start
 
 Install a release from the [releases page](https://github.com/centrexity/GamePKG/releases)
-or build locally with `cargo build --release --all-features`. Then:
+or build locally with `cargo build --release --all-features`. To cap local
+builds at four jobs, including parallel codegen and linker invocations, create
+`.cargo/config.toml` with:
+
+```toml
+[build]
+jobs = 4
+```
+
+Set `CARGO_BUILD_JOBS` to override it, for example
+`CARGO_BUILD_JOBS=8 cargo build --release --all-features`. Then:
 
 ```sh
 # Import a signed catalog without downloading anything.

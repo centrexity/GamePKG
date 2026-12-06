@@ -1,4 +1,48 @@
 //! Bounded commands for the game's own host window. No window or device handles.
+use serde::{Deserialize, Serialize};
+
+/// Vendor-neutral presentation intent. `Adaptive` asks the host to use a
+/// variable-refresh-compatible mode when one is available; the host never
+/// exposes a vendor, driver, monitor or swap-chain identity to the game.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresentationMode {
+    #[default]
+    Fixed,
+    Adaptive,
+    Uncapped,
+}
+impl PresentationMode {
+    pub const ALL: [Self; 3] = [Self::Fixed, Self::Adaptive, Self::Uncapped];
+    pub fn wire(self) -> u32 {
+        match self {
+            Self::Fixed => 0,
+            Self::Adaptive => 1,
+            Self::Uncapped => 2,
+        }
+    }
+    pub fn from_wire(value: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.wire() == value)
+    }
+    /// Stable command-line spelling used between the host launcher and the
+    /// trusted native runtime. It is not a game-facing wire value.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Adaptive => "adaptive",
+            Self::Uncapped => "uncapped",
+        }
+    }
+    pub fn from_name(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == value)
+    }
+    /// Compatibility view for the existing boolean VSync preference. Adaptive
+    /// synchronization still counts as synchronized presentation.
+    pub fn vsync(self) -> bool {
+        !matches!(self, Self::Uncapped)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct State {
     pub visible: bool,
@@ -10,8 +54,10 @@ pub struct State {
     pub resize_origin: Option<[u32; 2]>,
     pub resize_ticks: u16,
     pub resize_revert: bool,
-    /// Requested presentation preference for the next game-window launch.
+    /// Legacy compatibility view of the committed presentation preference.
     pub vsync: Option<bool>,
+    /// Committed vendor-neutral presentation preference, when the host has one.
+    pub presentation: Option<PresentationMode>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -26,6 +72,7 @@ impl Default for State {
             resize_ticks: 0,
             resize_revert: false,
             vsync: None,
+            presentation: None,
         }
     }
 }
@@ -34,6 +81,7 @@ pub struct Service {
     observed_fullscreen: Option<bool>,
     observed_size: Option<[u32; 2]>,
     observed_vsync: Option<bool>,
+    observed_presentation: Option<PresentationMode>,
     current: State,
     previous: State,
     staged: State,
@@ -51,6 +99,7 @@ impl Service {
             observed_fullscreen: None,
             observed_size: None,
             observed_vsync: None,
+            observed_presentation: None,
             current: State::default(),
             previous: State::default(),
             staged: State::default(),
@@ -83,9 +132,26 @@ impl Service {
     pub fn observe_fullscreen(&mut self, fullscreen: Option<bool>) {
         self.observed_fullscreen = fullscreen;
     }
-    /// The desktop host's launch preference; unavailable without persistent settings.
+    /// The desktop host's legacy VSync launch preference; unavailable without
+    /// persistent settings. New hosts should also call `observe_presentation`.
     pub fn observe_vsync(&mut self, vsync: Option<bool>) {
         self.observed_vsync = vsync;
+        // The legacy boolean host view replaces any explicit presentation
+        // observation; hosts with the newer view report it afterwards.
+        self.observed_presentation = vsync.map(|enabled| {
+            if enabled {
+                PresentationMode::Fixed
+            } else {
+                PresentationMode::Uncapped
+            }
+        });
+    }
+    /// The desktop host's vendor-neutral presentation launch preference.
+    pub fn observe_presentation(&mut self, presentation: Option<PresentationMode>) {
+        self.observed_presentation = presentation;
+        if let Some(mode) = presentation {
+            self.observed_vsync = Some(mode.vsync());
+        }
     }
     /// Physical client-area pixels, supplied only by the game's host window.
     pub fn observe_size(&mut self, size: Option<[u32; 2]>) {
@@ -112,6 +178,41 @@ impl Service {
             Some(true) => 3,
         }
     }
+    fn presentation_observation(&self) -> Option<PresentationMode> {
+        if !self.allowed || self.current.closed {
+            return None;
+        }
+        self.observed_presentation.or_else(|| {
+            self.observed_vsync.map(|enabled| {
+                if enabled {
+                    PresentationMode::Fixed
+                } else {
+                    PresentationMode::Uncapped
+                }
+            })
+        })
+    }
+    fn committed_presentation(&self) -> Option<PresentationMode> {
+        if !self.allowed || self.current.closed {
+            return None;
+        }
+        self.current
+            .presentation
+            .or_else(|| {
+                self.current.vsync.map(|enabled| {
+                    if enabled {
+                        PresentationMode::Fixed
+                    } else {
+                        PresentationMode::Uncapped
+                    }
+                })
+            })
+            .or_else(|| self.presentation_observation())
+    }
+    fn stage_presentation(&mut self, mode: PresentationMode) {
+        self.staged.presentation = Some(mode);
+        self.staged.vsync = Some(mode.vsync());
+    }
     pub fn begin(&mut self, gesture: bool) {
         // Reversion is host-owned and survives a failed subsequent game tick.
         if let Some(origin) = self.current.resize_origin {
@@ -133,15 +234,25 @@ impl Service {
     pub fn request(&mut self, operation: u32, value: u32) -> bool {
         // Query only committed preferences; a staged write or close is not visible.
         if operation == 9 {
-            let preference =
-                if self.allowed && !self.current.closed && self.observed_vsync.is_some() {
-                    self.current.vsync.or(self.observed_vsync)
-                } else {
-                    None
-                };
+            let preference = self
+                .committed_presentation()
+                .filter(|_| self.presentation_observation().is_some())
+                .map(PresentationMode::vsync);
             return match value {
                 0 => preference.is_some(),
                 1 => preference == Some(true),
+                _ => false,
+            };
+        }
+        if operation == 11 {
+            let mode = self
+                .committed_presentation()
+                .filter(|_| self.presentation_observation().is_some());
+            return match value {
+                0 => mode.is_some(),
+                1 => mode == Some(PresentationMode::Fixed),
+                2 => mode == Some(PresentationMode::Adaptive),
+                3 => mode == Some(PresentationMode::Uncapped),
                 _ => false,
             };
         }
@@ -153,8 +264,20 @@ impl Service {
             return false;
         }
         match (operation, value) {
-            (10, 0..=1) if self.gesture && self.observed_vsync.is_some() => {
-                self.staged.vsync = Some(value == 1);
+            (10, 0..=1) if self.gesture && self.presentation_observation().is_some() => {
+                let mode = if value == 1 {
+                    PresentationMode::Fixed
+                } else {
+                    PresentationMode::Uncapped
+                };
+                self.stage_presentation(mode);
+            }
+            (12, 0..=2) if self.gesture && self.presentation_observation().is_some() => {
+                if let Some(mode) = PresentationMode::from_wire(value) {
+                    self.stage_presentation(mode);
+                } else {
+                    return false;
+                }
             }
             (0, 0..=1) => self.staged.visible = value == 1,
             (1, 0..=1) => self.staged.confined = value == 1,
@@ -278,6 +401,52 @@ mod tests {
         denied.begin(true);
         for (operation, value) in [(9, 0), (9, 1), (10, 0), (10, 1)] {
             assert!(!denied.request(operation, value));
+        }
+        denied.finish(true);
+        assert_eq!(denied.state(), State::default());
+    }
+    #[test]
+    fn presentation_modes_are_vendor_neutral_gesture_gated_and_committed() {
+        let mut service = Service::new(true);
+        service.observe_presentation(Some(PresentationMode::Adaptive));
+        service.begin(false);
+        assert!(service.request(11, 0));
+        assert!(!service.request(11, 1));
+        assert!(service.request(11, 2));
+        assert!(!service.request(11, 3));
+        assert!(!service.request(11, 4));
+        assert!(!service.request(12, 0));
+        assert!(!service.request(12, 3));
+        service.finish(true);
+
+        service.begin(true);
+        assert!(service.request(12, 0));
+        assert!(service.request(11, 2)); // Staged changes are never predicted.
+        service.finish(false);
+        assert_eq!(service.state().presentation, None);
+        assert!(service.request(11, 2));
+
+        service.begin(true);
+        assert!(service.request(12, 0));
+        service.finish(true);
+        assert_eq!(service.state().presentation, Some(PresentationMode::Fixed));
+        assert_eq!(service.state().vsync, Some(true));
+
+        service.begin(true);
+        assert!(service.request(12, 2));
+        service.finish(true);
+        assert_eq!(
+            service.state().presentation,
+            Some(PresentationMode::Uncapped)
+        );
+        assert_eq!(service.state().vsync, Some(false));
+
+        let mut denied = Service::new(false);
+        denied.observe_presentation(Some(PresentationMode::Adaptive));
+        denied.begin(true);
+        for value in 0..=3 {
+            assert!(!denied.request(11, value));
+            assert!(!denied.request(12, value.min(2)));
         }
         denied.finish(true);
         assert_eq!(denied.state(), State::default());

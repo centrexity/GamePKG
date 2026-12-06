@@ -555,3 +555,185 @@ impl LaunchArgs {
         out
     }
 }
+
+/// Host-owned split-screen launch descriptor. This never crosses into guest
+/// code: each game still sees its own ordinary window and service session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::Args, Default)]
+pub struct SplitArgs {
+    /// Launch 2, 3 or 4 tiled instances of the same signed game.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(2..=4))]
+    pub split: Option<u8>,
+    /// Internal: which pane this trusted game process owns.
+    #[arg(long, hide = true, value_parser = clap::value_parser!(u8).range(0..=3))]
+    pub split_instance: Option<u8>,
+}
+impl SplitArgs {
+    pub fn validate(self) -> Result<()> {
+        match (self.split, self.split_instance) {
+            (None, None) => Ok(()),
+            (Some(count), instance) => {
+                ensure!(
+                    (2..=4).contains(&count),
+                    "split screen supports 2, 3 or 4 panes"
+                );
+                ensure!(
+                    instance.is_none_or(|index| index < count),
+                    "invalid split-screen pane"
+                );
+                Ok(())
+            }
+            (None, Some(_)) => {
+                anyhow::bail!("split-screen pane requires --split")
+            }
+        }
+    }
+    pub fn instances(self) -> u8 {
+        self.split.unwrap_or(1)
+    }
+    pub fn arguments(self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(count) = self.split {
+            out.extend(["--split".into(), count.to_string()]);
+        }
+        if let Some(index) = self.split_instance {
+            out.extend(["--split-instance".into(), index.to_string()]);
+        }
+        out
+    }
+    /// Host-owned geometry for one pane. Guest code receives this as its
+    /// ordinary window size and never learns that other instances exist.
+    pub fn rect(self, monitor: (u32, u32)) -> Option<(i32, i32, u32, u32)> {
+        let count = self.split?;
+        let index = self.split_instance?;
+        let (width, height) = monitor;
+        if width == 0 || height == 0 || index >= count {
+            return None;
+        }
+        Some(match count {
+            2 => {
+                let left = width / 2;
+                if index == 0 {
+                    (0, 0, left, height)
+                } else {
+                    (left as i32, 0, width - left, height)
+                }
+            }
+            3 => {
+                let column = width / 3;
+                let x = column * u32::from(index);
+                let pane = if index == 2 { width - x } else { column };
+                (x as i32, 0, pane, height)
+            }
+            4 => {
+                let half_width = width / 2;
+                let half_height = height / 2;
+                let x = if index % 2 == 0 { 0 } else { half_width as i32 };
+                let y = if index < 2 { 0 } else { half_height as i32 };
+                let pane_width = if index % 2 == 0 {
+                    half_width
+                } else {
+                    width - half_width
+                };
+                let pane_height = if index < 2 {
+                    half_height
+                } else {
+                    height - half_height
+                };
+                (x, y, pane_width, pane_height)
+            }
+            _ => return None,
+        })
+    }
+    pub fn for_supervisor(count: u8) -> Self {
+        Self {
+            split: Some(count),
+            split_instance: None,
+        }
+    }
+    pub fn for_instance(count: u8, index: u8) -> Self {
+        Self {
+            split: Some(count),
+            split_instance: Some(index),
+        }
+    }
+    /// Deterministic physical-controller ownership: pad 0 owns pane 0, pad 1
+    /// owns pane 1, and later pads cycle in the same order.
+    pub fn routes_device(self, ordinal: usize) -> bool {
+        match (self.split, self.split_instance) {
+            (Some(count), Some(index)) => ordinal % usize::from(count) == usize::from(index),
+            _ => true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::SplitArgs;
+    #[test]
+    fn split_validation_accepts_only_two_three_or_four_panes() {
+        assert!(SplitArgs::default().validate().is_ok());
+        for count in 2..=4 {
+            let supervisor = SplitArgs::for_supervisor(count);
+            assert!(supervisor.validate().is_ok());
+            assert_eq!(supervisor.instances(), count);
+            for index in 0..count {
+                assert!(SplitArgs::for_instance(count, index).validate().is_ok());
+            }
+            assert!(SplitArgs::for_instance(count, count).validate().is_err());
+        }
+        assert!(SplitArgs {
+            split: Some(1),
+            split_instance: None
+        }
+        .validate()
+        .is_err());
+        assert!(SplitArgs {
+            split: Some(5),
+            split_instance: None
+        }
+        .validate()
+        .is_err());
+        assert!(SplitArgs {
+            split: None,
+            split_instance: Some(0)
+        }
+        .validate()
+        .is_err());
+    }
+    #[test]
+    fn split_rectangles_tile_the_monitor_without_gaps() {
+        let monitor = (1920, 1080);
+        for count in 2..=4 {
+            let mut covered = 0u64;
+            for index in 0..count {
+                let (x, y, width, height) =
+                    SplitArgs::for_instance(count, index).rect(monitor).unwrap();
+                assert_eq!(height, if count == 4 { 540 } else { 1080 });
+                assert!(x >= 0 && y >= 0);
+                covered += u64::from(width) * u64::from(height);
+            }
+            assert_eq!(covered, u64::from(monitor.0) * u64::from(monitor.1));
+        }
+        let two = SplitArgs::for_instance(2, 1).rect(monitor).unwrap();
+        assert_eq!(two, (960, 0, 960, 1080));
+        let four = SplitArgs::for_instance(4, 3).rect(monitor).unwrap();
+        assert_eq!(four, (960, 540, 960, 540));
+        assert_eq!(SplitArgs::default().rect(monitor), None);
+    }
+    #[test]
+    fn split_routes_each_physical_pad_to_one_pane() {
+        assert!(SplitArgs::default().routes_device(0));
+        assert!(SplitArgs::default().routes_device(9));
+        for count in 2..=4 {
+            for index in 0..count {
+                let route = SplitArgs::for_instance(count, index);
+                for ordinal in 0..12 {
+                    assert_eq!(
+                        route.routes_device(ordinal),
+                        ordinal % usize::from(count) == usize::from(index)
+                    );
+                }
+            }
+        }
+    }
+}

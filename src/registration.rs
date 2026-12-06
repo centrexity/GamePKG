@@ -210,7 +210,10 @@ mod tests {
         assert!(state.installed_at_unix.is_some());
         assert_eq!(load_at(&path).unwrap(), state);
 
+        // A fresh state may inherit the executable's install timestamp, so its
+        // remaining trial never exceeds the full window. Exact countdown values
+        // are covered by tests that supply the start time directly.
         let future = SystemTime::now() + Duration::from_secs(60);
-        assert_eq!(state.days_remaining(future), TRIAL_DAYS);
+        assert!(state.days_remaining(future) <= TRIAL_DAYS);
     }
 }

@@ -14,6 +14,11 @@ separate argument/value pairs without a shell. Headless checks ignore window
 and graphics options. Executable paths, shell commands, arbitrary arguments and
 environment keys are never accepted from a manifest.
 
+Split-screen layout is host-owned launch control, not a stored launch override:
+use `gamepkg run GAME_ID --split 2|3|4` or the game page **Layout** selector.
+It applies only to native play and needs a memory ceiling that covers every
+instance. See [native runtime split-screen play](NATIVE_RUNTIME.md#split-screen-play).
+
 Renderer-specific options, supported values and port-side argument readers are
 documented by the native engine port in the separate GamePKG Ports checkout.
 GamePKG core provides only the generic storage, precedence and validation

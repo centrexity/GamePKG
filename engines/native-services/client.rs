@@ -1644,6 +1644,24 @@ fn tick_window_control(operation: u32, value: u32) -> std::result::Result<bool, 
         _ => Err(-3),
     }
 }
+/// Vendor-neutral presentation preference. `Adaptive` asks for a
+/// variable-refresh-compatible mode; the host chooses the implementation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentationMode {
+    Fixed,
+    Adaptive,
+    Uncapped,
+}
+impl PresentationMode {
+    pub const ALL: [Self; 3] = [Self::Fixed, Self::Adaptive, Self::Uncapped];
+    fn wire(self) -> u32 {
+        match self {
+            Self::Fixed => 0,
+            Self::Adaptive => 1,
+            Self::Uncapped => 2,
+        }
+    }
+}
 /// Committed desktop VSync preference. Unavailable hosts and malformed replies
 /// return `None`; a staged change is never predicted before its tick commits.
 pub fn window_vsync_preference() -> Option<bool> {
@@ -1656,6 +1674,21 @@ pub fn window_vsync_preference() -> Option<bool> {
 /// a successful tick commits the request, and a failed tick discards it.
 pub fn window_set_vsync(enabled: bool) -> bool {
     tick_window_control(10, u32::from(enabled)).unwrap_or(false)
+}
+/// Committed vendor-neutral presentation preference. Unavailable hosts and
+/// malformed replies return `None`; a staged change is never predicted.
+pub fn window_presentation_mode() -> Option<PresentationMode> {
+    if !tick_window_control(11, 0).unwrap_or(false) {
+        return None;
+    }
+    PresentationMode::ALL
+        .into_iter()
+        .find(|mode| tick_window_control(11, mode.wire() + 1).unwrap_or(false))
+}
+/// Request the next-launch vendor-neutral presentation preference. A fresh
+/// action is required; a successful tick commits the request.
+pub fn window_set_presentation_mode(mode: PresentationMode) -> bool {
+    tick_window_control(12, mode.wire()).unwrap_or(false)
 }
 fn window(command: u32, value: u32) -> std::result::Result<(), i32> {
     call(
@@ -5191,6 +5224,46 @@ mod local_clock_decode_tests {
         assert!(window_set_vsync(false));
         assert!(!window_set_vsync(true));
         assert!(!window_set_vsync(true));
+        disconnect();
+        assert_eq!(index.load(std::sync::atomic::Ordering::SeqCst), count);
+    }
+
+    #[test]
+    fn presentation_mode_helpers_use_exact_window_control_operations() {
+        let _exclusive = TEST_BINDING_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let calls = [
+            (11u32, 0u32, vec![1, 0, 0, 0]),
+            (11, 1, vec![0, 0, 0, 0]),
+            (11, 2, vec![1, 0, 0, 0]),
+            (11, 0, vec![0, 0, 0, 0]),
+            (12, 1, vec![1, 0, 0, 0]),
+            (12, 2, vec![0, 0, 0, 0]),
+        ];
+        let count = calls.len();
+        let index = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = index.clone();
+        connect_local(move |operation, request, capacity| {
+            let at = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (expected_operation, expected_value, reply) = &calls[at];
+            assert_eq!(operation, 71);
+            assert_eq!(
+                request,
+                [
+                    expected_operation.to_le_bytes(),
+                    expected_value.to_le_bytes()
+                ]
+                .concat()
+            );
+            assert_eq!(capacity, 4);
+            Ok(reply.clone())
+        })
+        .unwrap();
+        assert_eq!(window_presentation_mode(), Some(PresentationMode::Adaptive));
+        assert_eq!(window_presentation_mode(), None);
+        assert!(window_set_presentation_mode(PresentationMode::Adaptive));
+        assert!(!window_set_presentation_mode(PresentationMode::Uncapped));
         disconnect();
         assert_eq!(index.load(std::sync::atomic::Ordering::SeqCst), count);
     }

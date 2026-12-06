@@ -238,8 +238,14 @@ impl Process {
             );
         }
         let save_mount = save
-            .map(|(root, quota)| {
-                crate::port_host::owner::save_scope(root, manifest).map(|dir| (dir, quota))
+            .map(|(root, quota)| -> anyhow::Result<_> {
+                let scope = match options.split.split_instance {
+                    Some(instance) => {
+                        crate::port_host::owner::split_save_scope(root, manifest, instance)?
+                    }
+                    None => crate::port_host::owner::save_scope(root, manifest)?,
+                };
+                Ok((scope, quota))
             })
             .transpose()?;
         let history = crate::progress::Session::open(library, &manifest.id, &manifest.creator_key)?;
@@ -510,12 +516,33 @@ impl Process {
             .stderr
             .take()
             .context("missing native game diagnostics")?;
+        let mut window_preferences = match crate::window_preferences::Session::open(
+            library,
+            &manifest.id,
+            &manifest.creator_key,
+        ) {
+            Ok(session) => Some(session),
+            Err(error) => {
+                eprintln!(
+                    "GamePKG could not load window settings; presentation changes will not persist: {error:#}"
+                );
+                None
+            }
+        };
         let game_frame = Arc::new(AtomicBool::new(false));
         let presented = game_frame.clone();
         let output_log = log.clone();
         std::thread::spawn(move || {
             let marker = format!("GamePKG presented {unit}");
             read_game_output(stdout, &output_log, marker.as_bytes(), |event| {
+                if let HistoryEvent::Presentation(mode) = event {
+                    if let Some(session) = window_preferences.as_mut() {
+                        session.preferences.set_presentation(mode);
+                        if let Err(error) = session.persist() {
+                            eprintln!("GamePKG could not save window settings: {error:#}");
+                        }
+                    }
+                }
                 if event == HistoryEvent::Presented {
                     presented.store(true, Ordering::Release);
                 }

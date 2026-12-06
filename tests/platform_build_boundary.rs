@@ -184,8 +184,14 @@ fn obsolete_native_cache_cannot_enable_an_unmigrated_package() {
         .to_string()
         .contains("requires migration"));
     let settings = gamepkg::settings::Settings::default();
-    let result =
-        gamepkg::native::play_services(&library, &manifest.id, &[], &settings, Default::default());
+    let result = gamepkg::native::play_services(
+        &library,
+        &manifest.id,
+        &[],
+        &settings,
+        Default::default(),
+        Default::default(),
+    );
     assert!(result
         .unwrap_err()
         .to_string()

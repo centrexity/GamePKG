@@ -1,6 +1,11 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+/// Guest-visible engine ABI version. GamePKG's product version may advance for
+/// host-only features without forcing signed games to change their engine
+/// requirement or their package bytes.
+pub const ENGINE_VERSION: &str = "0.1.38";
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Manifest {
     pub format_version: u32,
@@ -320,7 +325,7 @@ impl Manifest {
             bail!("invalid engine version requirement");
         }
         let requirement = semver::VersionReq::parse(&self.engine_version)?;
-        let engine = semver::Version::parse(env!("CARGO_PKG_VERSION"))?;
+        let engine = semver::Version::parse(ENGINE_VERSION)?;
         if !requirement.matches(&engine) {
             bail!(
                 "game requires engine {}, but this host provides {}",

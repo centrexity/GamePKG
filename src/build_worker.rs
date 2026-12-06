@@ -36,7 +36,14 @@ pub(crate) fn prepare_with_guard(
     crate::store::export(root, &[package], output)
 }
 
-pub fn compile(store: &Path, output: &Path, backend: &str, optimize: bool) -> Result<()> {
+pub fn compile(
+    store: &Path,
+    output: &Path,
+    backend: &str,
+    optimize: bool,
+    cargo_jobs: Option<u8>,
+    low_priority: Option<u8>,
+) -> Result<()> {
     if !cfg!(target_os = "linux") {
         bail!("the isolated compiler worker currently requires Linux");
     }
@@ -56,6 +63,18 @@ pub fn compile(store: &Path, output: &Path, backend: &str, optimize: bool) -> Re
     let mut settings = crate::settings::load()?;
     settings.shader_backend = backend.to_owned();
     settings.optimize_builds = optimize;
+    if let Some(jobs) = cargo_jobs {
+        if !(1..=64).contains(&jobs) {
+            bail!("build worker cargo jobs must be 1–64");
+        }
+        settings.build_cargo_jobs = jobs;
+    }
+    if let Some(priority) = low_priority {
+        if priority > 1 {
+            bail!("build worker low-priority flag must be 0 or 1");
+        }
+        settings.build_low_priority = priority == 1;
+    }
     settings.validate()?;
     crate::build::compile_with_settings(work.path(), &manifest.id, &settings)?;
     let identity =
@@ -89,7 +108,14 @@ pub fn compile(store: &Path, output: &Path, backend: &str, optimize: bool) -> Re
 }
 /// Transfer only a completed private exchange to a host-owned workspace.
 /// Callers accept it only after this operation exits successfully and validates it.
-pub fn compile_transport(store: &Path, output: &Path, backend: &str, optimize: bool) -> Result<()> {
+pub fn compile_transport(
+    store: &Path,
+    output: &Path,
+    backend: &str,
+    optimize: bool,
+    cargo_jobs: Option<u8>,
+    low_priority: Option<u8>,
+) -> Result<()> {
     if !cfg!(target_os = "linux") {
         bail!("the isolated compiler worker currently requires Linux");
     }
@@ -98,7 +124,14 @@ pub fn compile_transport(store: &Path, output: &Path, backend: &str, optimize: b
     }
     let private = tempfile::tempdir()?;
     let complete = private.path().join("complete");
-    compile(store, &complete, backend, optimize)?;
+    compile(
+        store,
+        &complete,
+        backend,
+        optimize,
+        cargo_jobs,
+        low_priority,
+    )?;
     // Exclusive directory creation preserves even an empty target appearing mid-build.
     fs::create_dir(output)?;
     let mut total = 0;

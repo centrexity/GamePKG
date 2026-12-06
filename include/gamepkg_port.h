@@ -51,6 +51,10 @@
 #define GAMEPKG_PORT_WINDOW_COMMAND 10u
 #define GAMEPKG_PORT_WINDOW_STATE 11u
 #define GAMEPKG_PORT_TICK_WINDOW_CONTROL 71u /* operation/value u32; bool u32 reply */
+/* Vendor-neutral presentation modes for tick window_control operations 11/12. */
+#define GAMEPKG_PORT_PRESENTATION_FIXED 0u
+#define GAMEPKG_PORT_PRESENTATION_ADAPTIVE 1u
+#define GAMEPKG_PORT_PRESENTATION_UNCAPPED 2u
 #define GAMEPKG_PORT_FILE_SYNC 12u
 #define GAMEPKG_PORT_GRANTS 13u
 #define GAMEPKG_PORT_FILE_REPLACE 14u
@@ -1263,6 +1267,41 @@ static inline int32_t gamepkg_window_set_vsync(uint32_t enabled) {
     if (enabled>1u) return GAMEPKG_PORT_INVALID;
     gamepkg_port_put_u32(request,10u);
     gamepkg_port_put_u32(request+4,enabled);
+    result=gamepkg_port_call(GAMEPKG_PORT_TICK_WINDOW_CONTROL,request,8,reply,4);
+    if (result<0) return result;
+    if (result!=4 || gamepkg_port_get_u32(reply)>1u) return GAMEPKG_PORT_FAILED;
+    return gamepkg_port_get_u32(reply)!=0u ? 0 : GAMEPKG_PORT_DENIED;
+}
+/* Vendor-neutral presentation mode from window_control operations 11/12.
+ * Adaptive requests variable-refresh-compatible presentation without naming a
+ * display vendor or driver. */
+static inline int32_t gamepkg_window_presentation_mode(uint32_t *mode) {
+    uint8_t request[8],reply[4];
+    int32_t result;
+    uint32_t available,value;
+    if (mode==NULL) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(request,11u);
+    gamepkg_port_put_u32(request+4,0u);
+    result=gamepkg_port_call(GAMEPKG_PORT_TICK_WINDOW_CONTROL,request,8,reply,4);
+    if (result<0) return result;
+    if (result!=4 || gamepkg_port_get_u32(reply)>1u) return GAMEPKG_PORT_FAILED;
+    available=gamepkg_port_get_u32(reply);
+    if (available==0u) return GAMEPKG_PORT_DENIED;
+    for (value=0u;value<=2u;value++) {
+        gamepkg_port_put_u32(request+4,value+1u);
+        result=gamepkg_port_call(GAMEPKG_PORT_TICK_WINDOW_CONTROL,request,8,reply,4);
+        if (result<0) return result;
+        if (result!=4 || gamepkg_port_get_u32(reply)>1u) return GAMEPKG_PORT_FAILED;
+        if (gamepkg_port_get_u32(reply)!=0u) { *mode=value; return 4; }
+    }
+    return GAMEPKG_PORT_FAILED;
+}
+static inline int32_t gamepkg_window_set_presentation_mode(uint32_t mode) {
+    uint8_t request[8],reply[4];
+    int32_t result;
+    if (mode>GAMEPKG_PORT_PRESENTATION_UNCAPPED) return GAMEPKG_PORT_INVALID;
+    gamepkg_port_put_u32(request,12u);
+    gamepkg_port_put_u32(request+4,mode);
     result=gamepkg_port_call(GAMEPKG_PORT_TICK_WINDOW_CONTROL,request,8,reply,4);
     if (result<0) return result;
     if (result!=4 || gamepkg_port_get_u32(reply)>1u) return GAMEPKG_PORT_FAILED;

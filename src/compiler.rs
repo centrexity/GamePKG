@@ -13,6 +13,8 @@ pub(crate) const SERVICE_MEMORY_BUDGET: std::ops::RangeInclusive<u64> =
 #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub(crate) const MAX_TOOL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const DIAGNOSTICS: usize = 1024 * 1024;
+/// Nice value for optional low-priority game builds and WSL workers.
+pub(crate) const LOW_PRIORITY_NICE: i32 = 10;
 pub struct Output {
     pub status: ExitStatus,
     pub stdout: String,
@@ -31,6 +33,25 @@ pub fn command(max_file: u64) -> Command {
     ]);
     command
 }
+/// Lower the OS scheduling priority of a compiler process and everything it
+/// execs, without changing the calling host process.
+#[cfg(target_os = "linux")]
+pub(crate) fn lower_priority(command: &mut Command, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setpriority(libc::PRIO_PROCESS, 0, LOW_PRIORITY_NICE) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn lower_priority(_command: &mut Command, _enabled: bool) {}
 fn drain(mut pipe: impl Read) -> std::io::Result<(Vec<u8>, bool)> {
     let mut captured = Vec::new();
     let mut buffer = [0; 8192];
@@ -170,6 +191,21 @@ pub(crate) fn run_timed(command: &mut Command, limit: std::time::Duration) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lower_priority_applies_only_to_the_spawned_compiler_process() {
+        let before = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let mut command = Command::new("nice");
+        lower_priority(&mut command, true);
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        let child = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<i32>()
+            .unwrap();
+        assert_eq!(child, LOW_PRIORITY_NICE);
+        assert_eq!(unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) }, before);
+    }
     #[cfg(unix)]
     #[test]
     fn launcher_and_inherited_pipes_have_a_deadline() {

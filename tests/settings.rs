@@ -223,6 +223,35 @@ fn render_resolution_limit_is_opt_in_and_persists() {
 }
 
 #[test]
+fn game_build_jobs_and_priority_migrate_persist_and_validate() {
+    let old: Settings = toml::from_str("format_version=1\noptimize_builds=false\n").unwrap();
+    assert_eq!(old.build_cargo_jobs, 4);
+    assert!(old.build_low_priority);
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.toml");
+    for (jobs, low) in [(1, false), (4, true), (64, false)] {
+        let settings = Settings {
+            build_cargo_jobs: jobs,
+            build_low_priority: low,
+            ..old.clone()
+        };
+        settings.save(&path).unwrap();
+        let restored = Settings::read(&path).unwrap();
+        assert_eq!(restored, settings);
+        assert_eq!(restored.build_cargo_jobs, jobs);
+        assert_eq!(restored.build_low_priority, low);
+    }
+    for jobs in [0u8, 65, u8::MAX] {
+        let invalid = Settings {
+            build_cargo_jobs: jobs,
+            ..old.clone()
+        };
+        assert!(invalid.validate().is_err());
+    }
+}
+
+#[test]
 fn native_watchdog_is_opt_in_persists_and_rejects_invalid_delays() {
     let old: Settings = toml::from_str("format_version=1").unwrap();
     assert_eq!(old.native_watchdog_seconds, 0);

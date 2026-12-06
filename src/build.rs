@@ -348,6 +348,7 @@ pub(crate) fn compile_with_settings(
     }
     crate::shaders::compile(root, &package_digest, &mut pkg, &manifest, settings)?;
     let mut cmd = crate::compiler::command(32 * 1024 * 1024);
+    crate::compiler::lower_priority(&mut cmd, settings.build_low_priority);
     cmd.args([
         "bwrap",
         "--unshare-all",
@@ -390,6 +391,7 @@ pub(crate) fn compile_with_settings(
             "--target",
             "wasm32-unknown-unknown",
         ]);
+    cmd.arg("-j").arg(settings.build_cargo_jobs.to_string());
     let output = crate::compiler::run(&mut cmd)?;
     if !output.status.success() {
         bail!("isolated Wasm build failed: {}", output.stderr);

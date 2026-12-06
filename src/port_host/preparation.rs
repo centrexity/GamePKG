@@ -80,8 +80,8 @@ impl Target {
             "wrong native ELF machine"
         );
         ensure!(
-            matches!(u16::from_le_bytes([bytes[16], bytes[17]]), 2 | 3),
-            "ELF must be an executable"
+            u16::from_le_bytes([bytes[16], bytes[17]]) == 2,
+            "ELF must be a non-PIE executable"
         );
         Ok(())
     }
@@ -259,7 +259,7 @@ impl Plan {
     pub fn identity(&self) -> String {
         crate::verify::digest(&serde_json::to_vec(self).expect("fixed plan serialization"))
     }
-    fn arguments(&self) -> Vec<OsString> {
+    pub(crate) fn arguments(&self) -> Vec<OsString> {
         let cpu = if self.optimize && self.target.native() {
             "native"
         } else if matches!(self.target, Target::Linux32 | Target::Windows32) {
@@ -267,7 +267,7 @@ impl Plan {
         } else {
             "x86-64"
         };
-        [
+        vec![
             "--edition=2021",
             "--target",
             self.target.triple(),
@@ -297,7 +297,7 @@ impl Plan {
 /// Pass 2 changes only the three reviewed compiler flags. Target, panic,
 /// optimization level, target CPU and every other argument stay byte-for-byte
 /// identical to the audited pass-1 compilation of the same source tree.
-fn optimized_arguments(plan: &Plan) -> Result<Vec<OsString>> {
+pub(crate) fn optimized_arguments(plan: &Plan) -> Result<Vec<OsString>> {
     let mut replaced = [false; 3];
     let arguments = plan
         .arguments()
@@ -317,18 +317,94 @@ fn optimized_arguments(plan: &Plan) -> Result<Vec<OsString>> {
             }
             _ => argument,
         })
-        .collect();
+        .collect::<Vec<_>>();
     ensure!(
         replaced.iter().all(|found| *found),
         "reviewed pass-1 compiler arguments changed"
     );
+    verify_lto_policy(&strings(&plan.arguments()), &strings(&arguments))?;
     Ok(arguments)
 }
 
-/// Bumped when a required signed receipt field changes. Format 3 binds the
-/// identical-source optimized pass. Older receipts omit `source` or the
-/// optimized pass fields and are rejected before any native binary can run.
-pub const RECEIPT_FORMAT: u32 = 3;
+/// Arguments for the trusted bootstrap's final link. The guest receipt keeps
+/// the pass-1 arguments; these are recorded separately and rechecked on launch.
+/// The final link deliberately keeps LTO off: the optimized guest object imports
+/// a closed runtime vocabulary from the trusted host, and final-link LTO would
+/// internalize those definitions away. Pass 2 consumes bitcode during its own
+/// compilation, and the linked-binary audit rejects any bitcode that survived.
+/// A pinned `llvm-strip --strip-all` runs only after the import audit.
+pub(crate) fn link_arguments(plan: &Plan) -> Result<Vec<OsString>> {
+    let mut arguments = plan.arguments();
+    // Keep the dynamic symbol table until linked_binary() has checked every
+    // import. Final symbol and debug stripping is a separate pinned step.
+    arguments.extend(["-C".into(), "strip=debuginfo".into()]);
+    if !plan.target.windows() {
+        // ASLR is not a security boundary here. This produces a fixed ET_EXEC
+        // image, which Target::validate() also checks in the final bytes.
+        arguments.extend(["-C".into(), "link-arg=-no-pie".into()]);
+    }
+    Ok(arguments)
+}
+
+/// Cheap conversion used for receipt fields and policy comparisons.
+pub(crate) fn strings(arguments: &[OsString]) -> Vec<String> {
+    arguments
+        .iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect()
+}
+
+/// Verify the optimized pass really requests fat LTO, bitcode and one unit,
+/// while keeping every policy that must match the audited pass unchanged.
+fn verify_lto_policy(arguments: &[String], optimized: &[String]) -> Result<()> {
+    ensure!(
+        compiler_setting(arguments, "lto") == Some("off")
+            && compiler_setting(arguments, "embed-bitcode") == Some("no")
+            && compiler_setting(optimized, "lto") == Some("fat")
+            && compiler_setting(optimized, "embed-bitcode") == Some("yes")
+            && compiler_setting(optimized, "codegen-units") == Some("1"),
+        "receipt does not describe the audited and optimized compiler passes"
+    );
+    for key in ["panic", "opt-level", "target-cpu", "target"] {
+        ensure!(
+            compiler_setting(arguments, key) == compiler_setting(optimized, key),
+            "two-pass compiler policy changed: {key}"
+        );
+    }
+    Ok(())
+}
+
+/// The final link must preserve the guest/runtime ABI used by the object audit.
+/// Fat LTO belongs to the optimized guest compilation; moving it to the final
+/// link would internalize the closed runtime vocabulary the guest imports.
+fn verify_link_policy(link: &[String], optimized: &[String], target: Target) -> Result<()> {
+    ensure!(
+        compiler_setting(link, "lto") == Some("off")
+            && compiler_setting(link, "embed-bitcode") == Some("no")
+            && compiler_setting(link, "strip") == Some("debuginfo")
+            && !link.iter().any(|argument| argument == "link-dead-code=yes"),
+        "final link policy does not preserve the audited runtime ABI"
+    );
+    if !target.windows() {
+        ensure!(
+            link.iter().any(|argument| argument == "link-arg=-no-pie"),
+            "final link is not non-PIE"
+        );
+    }
+    for key in ["panic", "opt-level", "target-cpu", "target"] {
+        ensure!(
+            compiler_setting(link, key) == compiler_setting(optimized, key),
+            "optimized and final link policies differ: {key}"
+        );
+    }
+    Ok(())
+}
+
+/// Bumped when a required signed receipt field changes. Format 4 binds the
+/// identical-source optimized pass and the final link policy. Older receipts
+/// omit `source`, the optimized pass fields or `link_arguments` and are rejected
+/// before any native binary can run.
+pub const RECEIPT_FORMAT: u32 = 4;
 
 /// Signed attestation that build admission scanned and accepted the exact
 /// installed package bytes whose native executable is being launched.
@@ -377,6 +453,10 @@ fn compiler_setting<'a>(arguments: &'a [String], key: &str) -> Option<&'a str> {
         .map(|pair| &pair[1][prefix.len()..])
 }
 
+/// Pinned post-link strip. The tool binary is hashed into `Tools::identity`,
+/// so changing this step invalidates every native build receipt.
+pub(crate) const FINAL_STRIP_ARGUMENTS: &[&str] = &["--strip-all"];
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutableReceipt {
@@ -387,6 +467,8 @@ pub struct ExecutableReceipt {
     pub toolchain: String,
     pub arguments: Vec<String>,
     pub optimized_arguments: Vec<String>,
+    pub link_arguments: Vec<String>,
+    pub strip_arguments: Vec<String>,
     pub runtime: String,
     pub shader_preparation: Vec<String>,
     pub binary: String,
@@ -539,6 +621,8 @@ impl Artifact {
         );
         let arguments = &self.receipt.arguments;
         let optimized = &self.receipt.optimized_arguments;
+        let link = &self.receipt.link_arguments;
+        let strip = &self.receipt.strip_arguments;
         let well_formed = |list: &[String]| {
             !list.is_empty()
                 && list.len() <= 64
@@ -547,31 +631,24 @@ impl Artifact {
                     .all(|argument| !argument.is_empty() && argument.len() <= 4096)
         };
         ensure!(
-            well_formed(arguments) && well_formed(optimized),
-            "invalid two-pass compiler arguments"
+            well_formed(arguments)
+                && well_formed(optimized)
+                && well_formed(link)
+                && well_formed(strip),
+            "invalid compiler, link or strip arguments"
         );
+        let expected_arguments = strings(&self.receipt.plan.arguments());
+        let expected_optimized = strings(&optimized_arguments(&self.receipt.plan)?);
+        let expected_link = strings(&link_arguments(&self.receipt.plan)?);
         ensure!(
-            compiler_setting(arguments, "lto") == Some("off")
-                && compiler_setting(arguments, "embed-bitcode") == Some("no")
-                && compiler_setting(arguments, "codegen-units")
-                    .is_some_and(|value| value == self.receipt.plan.codegen_units.to_string())
-                && compiler_setting(optimized, "lto") == Some("fat")
-                && compiler_setting(optimized, "embed-bitcode") == Some("yes")
-                && compiler_setting(optimized, "codegen-units") == Some("1"),
-            "receipt does not describe the audited and optimized compiler passes"
+            arguments == &expected_arguments
+                && optimized == &expected_optimized
+                && link == &expected_link
+                && strip == FINAL_STRIP_ARGUMENTS,
+            "compiler, link or strip policy changed"
         );
-        for key in ["panic", "opt-level", "target-cpu"] {
-            ensure!(
-                compiler_setting(arguments, key).is_some()
-                    && compiler_setting(arguments, key) == compiler_setting(optimized, key),
-                "two-pass compiler policy changed: {key}"
-            );
-        }
-        ensure!(
-            compiler_setting(arguments, "target") == compiler_setting(optimized, "target")
-                && compiler_setting(arguments, "target") == Some(self.receipt.plan.target.triple()),
-            "two-pass compiler target changed"
-        );
+        verify_lto_policy(arguments, optimized)?;
+        verify_link_policy(link, optimized, self.receipt.plan.target)?;
         let audited = &self.receipt.game.objects;
         // Pass 1 keeps the reviewed codegen-unit count; pass 2 always uses one
         // LTO unit, so exactly one optimized object may be recorded or linked.
@@ -660,6 +737,7 @@ struct Tools {
     root: PathBuf,
     rustc: PathBuf,
     nm: PathBuf,
+    strip: PathBuf,
     linker: PathBuf,
     identity: String,
 }
@@ -724,8 +802,14 @@ fn tools(cache: &Path, target: Target) -> Result<Tools> {
     };
     let rustc = rustc.canonicalize()?;
     let nm = nm.canonicalize()?;
+    // Keep the original tool name: `llvm-strip` changes behavior when invoked
+    // through its canonical `llvm-objcopy` path. hash() verifies that target.
+    #[cfg(target_os = "linux")]
+    let strip = PathBuf::from("/usr/bin/llvm-strip-18");
+    #[cfg(windows)]
+    let strip = nm.with_file_name("llvm-strip.exe");
     let linker = linker.canonicalize()?;
-    let mut records = vec![hash(&rustc)?, hash(&nm)?, hash(&linker)?];
+    let mut records = vec![hash(&rustc)?, hash(&nm)?, hash(&strip)?, hash(&linker)?];
     #[cfg(target_os = "linux")]
     {
         // The GCC driver itself does not identify collect2, the real linker or
@@ -824,6 +908,7 @@ fn tools(cache: &Path, target: Target) -> Result<Tools> {
         root,
         rustc,
         nm,
+        strip,
         linker,
         identity,
     })
@@ -836,11 +921,13 @@ fn run(
     audited: Option<&Path>,
     plan: &Plan,
     args: &[OsString],
+    low_priority: bool,
 ) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         let jobs = super::compiler_jobs::Jobs::new()?;
         let mut command = Command::new("prlimit");
+        crate::compiler::lower_priority(&mut command, low_priority);
         command.stdin(std::process::Stdio::null());
         use std::os::unix::process::CommandExt;
         unsafe {
@@ -1137,6 +1224,7 @@ fn compile_and_audit(
     plan: &Plan,
     shaders: Vec<String>,
 ) -> Result<CompiledGame> {
+    let low_priority = crate::settings::load()?.build_low_priority;
     let input = tempfile::tempdir()?;
     let output = tempfile::tempdir()?;
     for (name, bytes) in sources.files() {
@@ -1248,7 +1336,15 @@ pub extern "C" fn __gamepkg_entry() {
             compiler_path(output.path(), "/output", "").into_os_string(),
         ]);
     }
-    run(tools, input.path(), output.path(), None, plan, &args)?;
+    run(
+        tools,
+        input.path(),
+        output.path(),
+        None,
+        plan,
+        &args,
+        low_priority,
+    )?;
     ensure!(
         source_fingerprint(input.path())? == reviewed_source,
         "reviewed source changed during the audited compilation"
@@ -1313,6 +1409,7 @@ pub extern "C" fn __gamepkg_entry() {
         None,
         plan,
         &optimized_args,
+        low_priority,
     )?;
     ensure!(
         source_fingerprint(input.path())? == reviewed_source,
@@ -1374,6 +1471,7 @@ pub fn build(
         "invalid shader preparation identity"
     );
     let tools = tools(cache, plan.target)?;
+    let low_priority = crate::settings::load()?.build_low_priority;
     let game = compile_and_audit(&tools, sources, plan, shaders)?;
     let objects = game.optimized_objects()?;
     let optimized = objects[0].parent().unwrap();
@@ -1433,7 +1531,7 @@ fn main(){{
     let runtime_hash =
         crate::verify::digest(format!("{bootstrap}\0{}", super::build_identity()).as_bytes());
     let filename = filename(plan.target);
-    let mut link = plan.arguments();
+    let mut link = link_arguments(plan)?;
     link.extend([
         compiler_path(runtime.path(), "/source", "main.rs").into_os_string(),
         "-o".into(),
@@ -1463,6 +1561,7 @@ fn main(){{
         Some(optimized),
         plan,
         &link,
+        low_priority,
     )?;
     finish(
         sources,
@@ -1472,6 +1571,7 @@ fn main(){{
             directory: linked,
             bootstrap: Bootstrap::HistoricalPipe,
             toolchain: tools.identity,
+            strip: tools.strip.clone(),
             identity: runtime_hash,
             shader_preparation,
         },
@@ -1509,10 +1609,34 @@ fn filename(target: Target) -> &'static str {
     }
 }
 
+/// Remove all symbols and debug information only after the import audit has
+/// succeeded. Write to a sibling first so a failed strip cannot truncate the
+/// audited executable, then replace it atomically inside the private tempdir.
+fn strip_binary(tool: &Path, path: &Path) -> Result<()> {
+    let stripped = path.with_extension("stripped");
+    ensure!(!stripped.exists(), "final strip output already exists");
+    let mut command = std::process::Command::new(tool);
+    command
+        .args(FINAL_STRIP_ARGUMENTS)
+        .arg("-o")
+        .arg(&stripped)
+        .arg(path.canonicalize()?);
+    let result = crate::compiler::run_timed(&mut command, std::time::Duration::from_secs(60))?;
+    ensure!(
+        result.status.success(),
+        "final symbol strip failed: {}",
+        result.stderr
+    );
+    ensure!(stripped.is_file(), "final strip produced no executable");
+    fs::rename(&stripped, path)?;
+    Ok(())
+}
+
 struct LinkedRuntime {
     directory: tempfile::TempDir,
     bootstrap: Bootstrap,
     toolchain: String,
+    strip: PathBuf,
     identity: String,
     shader_preparation: Vec<String>,
 }
@@ -1536,6 +1660,7 @@ fn finish(
         directory,
         bootstrap,
         toolchain,
+        strip,
         identity,
         shader_preparation,
     } = linked;
@@ -1543,15 +1668,18 @@ fn finish(
     let filename = filename(plan.target);
     let binary_path = directory.path().join(filename);
     // The trusted linker has consumed the LTO objects. Reject surviving bitcode
-    // before signing a receipt. Only the minimal confined bootstrap forbids all
-    // direct imports; the in-process runtime contains GamePKG's own audited
-    // host services, while guest objects have already passed the object audit.
+    // and audit imports while the symbol table is still present. Only the
+    // minimal confined bootstrap forbids all direct imports; the in-process
+    // runtime contains GamePKG's own audited host services, while guest objects
+    // have already passed the object audit.
     let policy = if bootstrap == Bootstrap::InProcess {
         super::audit::LinkedAudit::TrustedInProcessHost
     } else {
         super::audit::LinkedAudit::Confined
     };
     super::audit::linked_binary(&nm, &binary_path, policy)?;
+    strip_binary(&strip, &binary_path)?;
+    super::audit::check_linked_sections(&binary_path)?;
     let binary = crate::files::read_regular(&binary_path, 256 * 1024 * 1024, false)?;
     plan.target.validate(&binary)?;
     let receipt = ExecutableReceipt {
@@ -1564,12 +1692,13 @@ fn finish(
             "portable".into()
         },
         toolchain,
-        arguments: plan
-            .arguments()
-            .iter()
-            .map(|s| s.to_string_lossy().into_owned())
-            .collect(),
+        arguments: strings(&plan.arguments()),
         optimized_arguments,
+        link_arguments: strings(&link_arguments(plan)?),
+        strip_arguments: FINAL_STRIP_ARGUMENTS
+            .iter()
+            .map(|argument| (*argument).into())
+            .collect(),
         runtime: identity,
         shader_preparation,
         binary: crate::verify::digest(&binary),
@@ -1716,6 +1845,14 @@ mod receipt_tests {
         VerifiedExecutableBytes::from_digest(bytes, digest, receipt)
     }
 
+    #[test]
+    fn native_validation_rejects_pie_executables() {
+        let mut pie = executable_bytes();
+        pie[16..18].copy_from_slice(&3u16.to_le_bytes());
+        assert!(Target::Linux64.validate(&pie).is_err());
+        assert!(Target::Linux64.validate(&executable_bytes()).is_ok());
+    }
+
     fn receipt(plan: &Plan) -> ExecutableReceipt {
         let hash = crate::verify::digest(b"object");
         let objects = vec![ObjectHash {
@@ -1744,6 +1881,11 @@ mod receipt_tests {
             toolchain: "dd".repeat(32),
             arguments: strings(plan.arguments()),
             optimized_arguments: strings(optimized_arguments(plan).unwrap()),
+            link_arguments: strings(link_arguments(plan).unwrap()),
+            strip_arguments: FINAL_STRIP_ARGUMENTS
+                .iter()
+                .map(|argument| (*argument).into())
+                .collect(),
             runtime: "ee".repeat(32),
             shader_preparation: Vec::new(),
             binary: crate::verify::digest(&executable_bytes()),
@@ -1789,12 +1931,12 @@ mod receipt_tests {
         )
         .unwrap();
         let base = receipt(&plan);
-        assert_eq!(base.format, 3);
+        assert_eq!(base.format, 4);
         artifact(base.clone()).executable().unwrap();
 
         type ReceiptMutation<'a> = (&'a str, Box<dyn Fn(&mut ExecutableReceipt)>);
         let mutations: Vec<ReceiptMutation<'_>> = vec![
-            ("old format", Box::new(|r| r.format = 2)),
+            ("old format", Box::new(|r| r.format = 3)),
             (
                 "missing optimized arguments",
                 Box::new(|r| r.optimized_arguments.clear()),
@@ -1812,6 +1954,75 @@ mod receipt_tests {
                         }
                     }
                 }),
+            ),
+            (
+                "thin LTO in optimized pass",
+                Box::new(|r| {
+                    for argument in &mut r.optimized_arguments {
+                        if argument == "lto=fat" {
+                            *argument = "lto=thin".into();
+                        }
+                    }
+                }),
+            ),
+            (
+                "no embedded bitcode in optimized pass",
+                Box::new(|r| {
+                    for argument in &mut r.optimized_arguments {
+                        if argument == "embed-bitcode=yes" {
+                            *argument = "embed-bitcode=no".into();
+                        }
+                    }
+                }),
+            ),
+            (
+                "missing link policy",
+                Box::new(|r| r.link_arguments.clear()),
+            ),
+            (
+                "PIE link policy",
+                Box::new(|r| {
+                    r.link_arguments
+                        .retain(|argument| argument != "link-arg=-no-pie");
+                }),
+            ),
+            (
+                "final-link LTO breaks the runtime ABI",
+                Box::new(|r| {
+                    for argument in &mut r.link_arguments {
+                        if argument == "lto=off" {
+                            *argument = "lto=fat".into();
+                        }
+                    }
+                }),
+            ),
+            (
+                "embedded bitcode in final link",
+                Box::new(|r| {
+                    for argument in &mut r.link_arguments {
+                        if argument == "embed-bitcode=no" {
+                            *argument = "embed-bitcode=yes".into();
+                        }
+                    }
+                }),
+            ),
+            (
+                "full symbol strip before the import audit",
+                Box::new(|r| {
+                    for argument in &mut r.link_arguments {
+                        if argument == "strip=debuginfo" {
+                            *argument = "strip=symbols".into();
+                        }
+                    }
+                }),
+            ),
+            (
+                "missing final strip",
+                Box::new(|r| r.strip_arguments.clear()),
+            ),
+            (
+                "partial final strip",
+                Box::new(|r| r.strip_arguments[0] = "--strip-debug".into()),
             ),
             (
                 "missing optimized objects",
@@ -1851,7 +2062,12 @@ mod receipt_tests {
 
         // Old receipts without the optimized pass fields cannot deserialize.
         let value = serde_json::to_value(&base).unwrap();
-        for field in ["optimized_arguments", "optimized_objects"] {
+        for field in [
+            "optimized_arguments",
+            "link_arguments",
+            "strip_arguments",
+            "optimized_objects",
+        ] {
             let mut old = value.clone();
             old.as_object_mut().unwrap().remove(field);
             assert!(
@@ -1895,7 +2111,7 @@ mod receipt_tests {
         assert!(Artifact::from_verified_cache(manifest, wrong, verified).is_err());
 
         let mut stale = receipt.clone();
-        stale.format = 2;
+        stale.format = 3;
         artifact.receipt = stale;
         assert!(artifact.executable().is_err());
         artifact.receipt = receipt;

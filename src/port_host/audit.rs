@@ -95,6 +95,17 @@ fn audited_collection_helper(name: &str) -> bool {
         })
 }
 
+/// The one collection helper that pinned-toolchain pass-2 LTO may instantiate
+/// inside an optimized guest object. The exact compiler-emitted mangled/hash
+/// form is allowlisted and bound by the receipt's toolchain identity; a
+/// differently mangled or game-supplied definition of the same helper fails.
+const LTO_GROW_ONE_DEFINITION: &str =
+    "_ZN5alloc7raw_vec19RawVec$LT$T$C$A$GT$8grow_one17h4467018feba07cc8E";
+
+fn audited_collection_definition(symbol: &str) -> bool {
+    symbol == LTO_GROW_ONE_DEFINITION
+}
+
 fn rust_runtime(symbol: &str) -> bool {
     let symbol = symbol
         .strip_prefix('_')
@@ -461,7 +472,7 @@ fn check_symbols_for_abi<'a>(
         );
         ensure!(
             !reserved(symbol)
-                && !rust_runtime(symbol)
+                && (!rust_runtime(symbol) || audited_collection_definition(symbol))
                 && !RUNTIME.contains(symbol)
                 && *symbol != I686_COFF_STACK_PROBE
                 && !symbol
@@ -570,7 +581,7 @@ fn linked_section_disallowed(name: &str) -> bool {
 
 /// Parse only the executable headers. The linker has already resolved LTO; any
 /// bitcode section still present means an unreviewed payload reached the image.
-fn check_linked_sections(path: &Path) -> Result<()> {
+pub(crate) fn check_linked_sections(path: &Path) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = crate::files::open_regular(path, LINKED_BINARY_BYTES, false)?;
     let size = file.metadata()?.len();
@@ -848,6 +859,13 @@ pub fn linked_binary(nm: &Path, path: &Path, policy: LinkedAudit) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fat_lto_collection_helper_definition_is_allowed() {
+        let symbol = "_ZN5alloc7raw_vec19RawVec$LT$T$C$A$GT$8grow_one17h4467018feba07cc8E";
+        assert!(audited_collection_definition(symbol));
+        check_symbols([], [symbol]).unwrap();
+    }
+
     #[test]
     fn i686_coff_stack_probe_is_only_allowed_as_an_exact_import() {
         check_symbols_for_abi([I686_COFF_STACK_PROBE], [], true).unwrap();

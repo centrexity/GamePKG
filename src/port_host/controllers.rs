@@ -8,6 +8,7 @@ pub struct Provider {
     gilrs: Gilrs,
     devices: HashMap<GamepadId, u64>,
     effects: HashMap<GamepadId, gilrs::ff::Effect>,
+    split: crate::launch_options::SplitArgs,
 }
 fn axis(value: f32) -> i16 {
     if !value.is_finite() {
@@ -24,7 +25,7 @@ fn trigger(value: f32) -> u16 {
     }
 }
 impl Provider {
-    pub fn new() -> Result<Self> {
+    pub fn new(split: crate::launch_options::SplitArgs) -> Result<Self> {
         let gilrs = GilrsBuilder::new()
             .with_default_filters(false)
             .set_update_state(true)
@@ -34,6 +35,7 @@ impl Provider {
             gilrs,
             devices: HashMap::new(),
             effects: HashMap::new(),
+            split,
         })
     }
     pub fn poll(&mut self, input: &mut Service) {
@@ -43,7 +45,14 @@ impl Provider {
                 break;
             }
         }
-        let connected = self.gilrs.gamepads().map(|(id, _)| id).collect::<Vec<_>>();
+        let mut connected = self.gilrs.gamepads().map(|(id, _)| id).collect::<Vec<_>>();
+        connected.sort_by_key(|id| usize::from(*id));
+        let connected = connected
+            .into_iter()
+            .enumerate()
+            .filter(|(ordinal, _)| self.split.routes_device(*ordinal))
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>();
         self.devices.retain(|id, device| {
             if connected.contains(id) {
                 true

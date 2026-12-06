@@ -1,7 +1,7 @@
 //! Per-tick transactions for the shared 2D compatibility profile.
 #![cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 use super::{Backend, Error, Result, Session, WindowCommand};
-use crate::manifest::Manifest;
+use crate::{manifest::Manifest, window_control::PresentationMode};
 use std::collections::BTreeSet;
 
 pub(super) struct Services {
@@ -15,6 +15,7 @@ pub(super) struct Services {
     #[cfg(feature = "gui")]
     reported: BTreeSet<u32>,
     pub vsync: bool,
+    pub presentation: PresentationMode,
 }
 
 impl Services {
@@ -33,6 +34,7 @@ impl Services {
             #[cfg(feature = "gui")]
             reported: BTreeSet::new(),
             vsync: true,
+            presentation: PresentationMode::Fixed,
         })
     }
 
@@ -45,6 +47,15 @@ impl Services {
             .collect();
         self.reported.extend(new.iter().copied());
         new
+    }
+
+    /// Host-owned initial presentation loaded from the saved game-window
+    /// preference before the first tick. Later game requests still commit
+    /// through the ordinary gesture-gated tick path.
+    #[cfg(feature = "gui")]
+    pub fn set_initial_presentation(&mut self, mode: PresentationMode) {
+        self.presentation = mode;
+        self.vsync = mode.vsync();
     }
 
     pub fn achievement(&mut self, index: u32) -> bool {
@@ -65,7 +76,7 @@ impl<B: Backend> Session<B> {
         let size = [self.window.width, self.window.height];
         tick.window.observe_size(Some(size));
         tick.window.observe_fullscreen(Some(self.window.fullscreen));
-        tick.window.observe_vsync(Some(tick.vsync));
+        tick.window.observe_presentation(Some(tick.presentation));
         tick.window.begin(self.window.focused && gesture);
         tick.files.begin(self.window.focused && gesture);
         tick.active = true;
@@ -88,7 +99,16 @@ impl<B: Backend> Session<B> {
         }
         let state = tick.window.state();
         tick.applied_window = state;
-        tick.vsync = state.vsync.unwrap_or(tick.vsync);
+        if let Some(mode) = state.presentation {
+            tick.presentation = mode;
+        } else if let Some(vsync) = state.vsync {
+            tick.presentation = if vsync {
+                PresentationMode::Fixed
+            } else {
+                PresentationMode::Uncapped
+            };
+        }
+        tick.vsync = tick.presentation.vsync();
         if state.fullscreen_toggle != before.fullscreen_toggle {
             self.backend
                 .window(WindowCommand::Fullscreen(!self.window.fullscreen))?;

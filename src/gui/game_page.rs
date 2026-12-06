@@ -113,7 +113,7 @@ impl App {
             self.rom_identity = None;
         }
     }
-    fn launch_selected(&mut self, id: String, native: bool) {
+    fn launch_selected(&mut self, id: String, native: bool, split: Option<u8>) {
         let network = self
             .installed
             .iter()
@@ -195,7 +195,13 @@ impl App {
                 .arg("--play")
                 .arg(&id)
                 .arg("--target")
-                .arg(if native { "native" } else { "wasm" })
+                .arg(if native { "native" } else { "wasm" });
+            if native {
+                if let Some(count) = split {
+                    child.arg("--split").arg(count.to_string());
+                }
+            }
+            child
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
@@ -261,6 +267,16 @@ impl App {
                 let built=self.built.contains(&id);let reviewing=self.pending.is_some();
                 let blockers = self.play_blockers(&m);
                 let ready = blockers.is_empty();
+                let split_blocked = self.split_count.is_some_and(|count| {
+                    let required = m
+                        .limits
+                        .hard_memory_bytes
+                        .saturating_mul(u64::from(count))
+                        .div_ceil(1048576);
+                    self.applied_settings
+                        .as_ref()
+                        .is_none_or(|settings| settings.memory_ceiling_mib < required)
+                });
                 let wasm_ready = crate::build_policy::supported(m.builtin_engine.as_deref()) && self.wasm_built.contains(&id)
                     && (!m.requires_rom || self.rom_paths.get(&id).is_some_and(|paths| crate::rom_selections::ready_for(&m, paths)))
                     && (m.game_data.is_none() || (
@@ -269,12 +285,25 @@ impl App {
                     ));
                 ui.label(if !crate::build_policy::supported(m.builtin_engine.as_deref()) {"Port requires migration to GamePKG services"} else if ready{"Ready to play"}else if built{"Native build verified — setup required"}else{"Native build: Not built or no longer valid"});
                 if let Some(usage)=self.usage.get(&id){ui.label(format!("Storage: {}",usage.space().label())).on_hover_text(usage.space().details());}
+                if crate::native::build_supported(&m) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Layout:");
+                        ui.radio_value(&mut self.split_count, None, "Single");
+                        for count in [Some(2), Some(3), Some(4)] {
+                            ui.radio_value(&mut self.split_count, count, format!("{} split", count.unwrap()));
+                        }
+                    });
+                    ui.weak("Split mode tiles independent verified game processes; each pane gets its own pad and save scope.");
+                    if split_blocked {
+                        ui.colored_label(egui::Color32::YELLOW, "Split layout needs a higher memory ceiling in Settings.");
+                    }
+                }
                 ui.horizontal_wrapped(|ui|{
-                    if ui.add_enabled(!reviewing&&ready&&self.result.is_none(),super::theme::primary("Play")).clicked(){self.launch_selected(id.clone(),true);}
+                    if ui.add_enabled(!reviewing&&ready&&!split_blocked&&self.result.is_none(),super::theme::primary(if self.split_count.is_some(){"Play split"}else{"Play"})).clicked(){let split=self.split_count;self.launch_selected(id.clone(),true,split);}
                     if ui.add_enabled(crate::native::build_supported(&m)&&!reviewing&&self.result.is_none(),egui::Button::new(if built{"Rebuild"}else{"Build"}).min_size(egui::vec2(100.0,36.0))).clicked(){let id=id.clone();self.begin_work(move||{crate::native::compile(&crate::registry::default_root()?,&id)?;Ok(Work::NativeBuilt(id))});}
                     if ui.add_enabled(!reviewing&&self.result.is_none()&&m.update_url.is_some(),egui::Button::new("Check for updates")).clicked(){let id=id.clone();self.begin_work(move||match crate::registry::check_update(&crate::registry::default_root()?,&id)?{Some((m,file))=>Ok(Work::Update(m,file)),None=>Ok(Work::Message("This game is up to date.".into()))});}
                     if ui.add_enabled(!m.uses_service_runtime() && crate::build_policy::supported(m.builtin_engine.as_deref()) && !reviewing&&self.result.is_none(),egui::Button::new("Build Wasm")).clicked(){let id=id.clone();self.begin_work(move||{crate::build::compile(&crate::registry::default_root()?,&id)?;Ok(Work::Message("Wasm build complete. Native build kept separately.".into()))});}
-                    if ui.add_enabled(!reviewing&&wasm_ready&&self.result.is_none(),egui::Button::new("Play Wasm")).clicked(){self.launch_selected(id.clone(),false);}
+                    if ui.add_enabled(!reviewing&&wasm_ready&&self.result.is_none(),egui::Button::new("Play Wasm")).clicked(){self.launch_selected(id.clone(),false,None);}
                     ui.add_enabled_ui(!reviewing && self.result.is_none() && cfg!(any(target_os="linux", target_os="windows")), |ui| {
                         ui.menu_button("Add to Steam", |ui| {
                             let target = if ready { Some("native") } else if wasm_ready { Some("wasm") } else { None };

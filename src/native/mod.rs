@@ -133,6 +133,7 @@ pub fn play_services(
     roms: &[PathBuf],
     settings: &crate::settings::Settings,
     graphics: crate::launch_options::LaunchArgs,
+    split: crate::launch_options::SplitArgs,
 ) -> Result<()> {
     // Authenticate the installed package once on a private snapshot and carry
     // that identity into play; launch preparation must not reopen and re-hash
@@ -148,7 +149,7 @@ pub fn play_services(
         )
     ))]
     return services::play_entry_authenticated(
-        root, verified, roms, settings, graphics, saved, false,
+        root, verified, roms, settings, graphics, split, saved, false,
     );
     #[cfg(not(all(
         feature = "gui",
@@ -158,7 +159,7 @@ pub fn play_services(
         )
     )))]
     {
-        let _ = (root, id, roms, settings, graphics, saved);
+        let _ = (root, id, roms, settings, graphics, split, saved);
         bail!("native service play requires the GamePKG desktop edition for a supported platform")
     }
 }

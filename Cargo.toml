@@ -1,6 +1,6 @@
 [package]
 name = "gamepkg"
-version = "0.1.38"
+version = "0.2.3"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -78,7 +78,7 @@ fearless_simd = { version = "=1.3.0", default-features = false, features = ["std
 wat = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 gamepkg-native-windows-runner = { path = "engines/native-services/windows-runner" }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]

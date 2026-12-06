@@ -9,7 +9,7 @@ use gamepkg::port_host::{admission::CheckedSources, preparation};
 #[cfg(target_os = "linux")]
 fn assert_port_object_receipts(receipt: &preparation::ExecutableReceipt) {
     assert_eq!(receipt.format, preparation::RECEIPT_FORMAT);
-    assert_eq!(receipt.format, 3);
+    assert_eq!(receipt.format, 4);
     assert!(receipt
         .arguments
         .iter()
@@ -31,6 +31,22 @@ fn assert_port_object_receipts(receipt: &preparation::ExecutableReceipt) {
         .optimized_arguments
         .iter()
         .any(|arg| arg == "codegen-units=1"));
+    assert!(receipt.link_arguments.iter().any(|arg| arg == "lto=off"));
+    assert!(receipt
+        .link_arguments
+        .iter()
+        .any(|arg| arg == "embed-bitcode=no"));
+    assert!(receipt
+        .link_arguments
+        .iter()
+        .any(|arg| arg == "strip=debuginfo"));
+    if !matches!(receipt.plan.target(), Target::Windows64 | Target::Windows32) {
+        assert!(receipt
+            .link_arguments
+            .iter()
+            .any(|arg| arg == "link-arg=-no-pie"));
+    }
+    assert_eq!(receipt.strip_arguments.as_slice(), &["--strip-all"]);
     let audited = &receipt.game.objects;
     assert!((2..=64).contains(&audited.len()));
     assert_eq!(audited.len(), receipt.raw_objects.len());

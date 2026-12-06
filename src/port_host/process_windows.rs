@@ -67,10 +67,14 @@ impl Process {
         }
         if manifest.permissions.save {
             let root = library.canonicalize()?;
-            let _scope = super::super::owner::save_scope(&root, manifest)?;
-            let scope = root
-                .join("port-state")
-                .join(super::super::owner::identity(manifest));
+            let scope = match options.split.split_instance {
+                Some(instance) => super::super::owner::split_save_path(&root, manifest, instance)?,
+                None => {
+                    let _scope = super::super::owner::save_scope(&root, manifest)?;
+                    root.join("port-state")
+                        .join(super::super::owner::identity(manifest))
+                }
+            };
             sandbox.grant_saves(&scope)?;
             values.push(("GAMEPKG_NATIVE_SAVE_SCOPE".into(), scope.into_os_string()));
             match crate::saves::previous_blob(library, manifest) {
@@ -109,6 +113,19 @@ impl Process {
         let presented = Arc::clone(&frame);
         let log = Arc::new(Mutex::new(VecDeque::new()));
         let output_log = Arc::clone(&log);
+        let mut window_preferences = match crate::window_preferences::Session::open(
+            library,
+            &manifest.id,
+            &manifest.creator_key,
+        ) {
+            Ok(session) => Some(session),
+            Err(error) => {
+                eprintln!(
+                    "GamePKG could not load window settings; presentation changes will not persist: {error:#}"
+                );
+                None
+            }
+        };
         std::thread::Builder::new()
             .name("gamepkg-native-output".into())
             .spawn(move || {
@@ -117,6 +134,14 @@ impl Process {
                     &output_log,
                     b"GamePKG presented windows",
                     |event| {
+                        if let HistoryEvent::Presentation(mode) = event {
+                            if let Some(session) = window_preferences.as_mut() {
+                                session.preferences.set_presentation(mode);
+                                if let Err(error) = session.persist() {
+                                    eprintln!("GamePKG could not save window settings: {error:#}");
+                                }
+                            }
+                        }
                         if event == HistoryEvent::Presented {
                             presented.store(true, Ordering::Release);
                         }

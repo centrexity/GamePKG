@@ -57,10 +57,19 @@ pub(crate) fn compile(
     )
     .join("System32/wsl.exe");
     let invoke = |arguments: &[&str], seconds| -> Result<String> {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{
+            BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
+        };
+        let flags = CREATE_NO_WINDOW
+            | if settings.build_low_priority {
+                BELOW_NORMAL_PRIORITY_CLASS
+            } else {
+                0
+            };
         let mut command = Command::new(&wsl);
         command.args(arguments);
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+        command.creation_flags(flags);
         let output = crate::compiler::run_timed(&mut command, Duration::from_secs(seconds))
             .context("WSL compiler launch failed")?;
         if !output.status.success() {
@@ -126,6 +135,12 @@ pub(crate) fn compile(
     if !settings.optimize_builds {
         arguments.push("--no-optimize");
     }
+    let jobs = settings.build_cargo_jobs.to_string();
+    let low_priority = u8::from(settings.build_low_priority).to_string();
+    arguments.push("--build-jobs");
+    arguments.push(&jobs);
+    arguments.push("--build-low-priority");
+    arguments.push(&low_priority);
     invoke(&arguments, 210)?;
     if crate::settings::load()? != settings {
         bail!("settings changed during compilation; compiler response was not published");

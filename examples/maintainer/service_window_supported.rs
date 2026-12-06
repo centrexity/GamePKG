@@ -302,6 +302,8 @@ fn link_and_run(
             ..Default::default()
         }
         .into(),
+        split: Default::default(),
+        presentation: Default::default(),
         visible: options().visible,
         mute_audio: true,
         saved: None,

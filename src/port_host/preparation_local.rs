@@ -127,7 +127,9 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
     let cargo =
         crate::windows_sdk::prepare_compat_cargo(cache, plan.target.triple())?.canonicalize()?;
     let cargo_hash = hash(&cargo)?;
+    let build_settings = crate::settings::load()?;
     let mut command = Command::new(link_path(&cargo)?);
+    crate::compiler::lower_priority(&mut command, build_settings.build_low_priority);
     #[cfg(target_os = "linux")]
     let (c_identity, linker) = {
         command.env_remove("CARGO_ENCODED_RUSTFLAGS");
@@ -141,6 +143,7 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
         &tools,
         &compatibility,
         config.path(),
+        build_settings.build_low_priority,
     )?;
     command.current_dir(link_path(checkout)?).args([
         "rustc",
@@ -153,22 +156,33 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
         "--example",
         "native-service-runtime",
     ]);
+    command
+        .arg("-j")
+        .arg(build_settings.build_cargo_jobs.to_string());
     // The standalone Windows compiler already runs as the selected target.
     // An explicit Cargo target would withhold the verified DLL tool flags
     // from host-side crates that build scripts and proc macros use.
     if cfg!(target_os = "linux") && plan.target.windows() {
         command.args(["--target", plan.target.triple()]);
     }
+    // The final link keeps the audited guest/runtime ABI. Pass 2 has already
+    // consumed LTO while compiling the guest object; moving LTO here would
+    // remove the closed runtime symbols that object imports. Full stripping
+    // happens in finish(), after the import audit.
+    let mut rustc_arguments = vec![
+        "--".to_owned(),
+        "--cfg".to_owned(),
+        "gamepkg_linked_runtime".to_owned(),
+        "-C".to_owned(),
+        "lto=off".to_owned(),
+        "-C".to_owned(),
+        "strip=debuginfo".to_owned(),
+    ];
+    if !plan.target.windows() {
+        rustc_arguments.extend(["-C".to_owned(), "link-arg=-no-pie".to_owned()]);
+    }
     command
-        .args([
-            "--",
-            "--cfg",
-            "gamepkg_linked_runtime",
-            "-C",
-            "lto=off",
-            "-C",
-            "strip=debuginfo",
-        ])
+        .args(rustc_arguments)
         .env("RUSTC", link_path(&tools.rustc)?)
         .env_remove("RUSTC_WRAPPER")
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
@@ -247,9 +261,14 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
     let runtime = crate::verify::digest(
         format!("{sdk}\0{RUNTIME}\0{source_identity}\0{decoder_hash}\0{generated}").as_bytes(),
     );
+    let link_policy = if plan.target.windows() {
+        "lto=off\0strip=debuginfo\0final-strip=all"
+    } else {
+        "lto=off\0strip=debuginfo\0no-pie\0final-strip=all"
+    };
     let toolchain = crate::verify::digest(
         format!(
-            "{}\0{cargo_hash}\0{c_identity}\0{PROFILE}\0opt-level=3\0lto=off\0strip=debuginfo",
+            "{}\0{cargo_hash}\0{c_identity}\0{PROFILE}\0opt-level=3\0{link_policy}",
             tools.identity
         )
         .as_bytes(),
@@ -262,6 +281,7 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
             directory: output,
             bootstrap: Bootstrap::InProcess,
             toolchain,
+            strip: tools.strip.clone(),
             identity: runtime,
             shader_preparation: payload.preparation,
         },
@@ -283,9 +303,10 @@ fn configure_windows(
     tools: &Tools,
     source: &Source,
     private: &Path,
+    low_priority: bool,
 ) -> Result<(String, PathBuf)> {
     use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+    use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
 
     let (arch, clang_name) = match target {
         Target::Windows64 => ("x86_64", "x86_64-w64-mingw32"),
@@ -319,7 +340,13 @@ fn configure_windows(
     // Keep Win32 device prefixes out of the paths passed between Cargo,
     // rustc and MinGW. The tool locations are still canonical and verified.
     let temp = link_path(&std::env::temp_dir())?;
-    command.env_clear().creation_flags(CREATE_NO_WINDOW).env(
+    let flags = CREATE_NO_WINDOW
+        | if low_priority {
+            BELOW_NORMAL_PRIORITY_CLASS
+        } else {
+            0
+        };
+    command.env_clear().creation_flags(flags).env(
         "SystemRoot",
         std::env::var_os("SystemRoot").context("Windows system directory unavailable")?,
     );
