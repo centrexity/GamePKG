@@ -812,7 +812,10 @@ fn auditor_plan(target: &str) -> Result<(Vec<Part>, String, String)> {
                 destination: destination.clone(),
                 layout: Layout::RustSelected(
                     "llvm-tools-preview".into(),
-                    vec![format!("lib/rustlib/{target}/bin/llvm-nm.exe")],
+                    vec![
+                        format!("lib/rustlib/{target}/bin/llvm-nm.exe"),
+                        format!("lib/rustlib/{target}/bin/llvm-strip.exe"),
+                    ],
                 ),
             },
             Part {
@@ -825,7 +828,7 @@ fn auditor_plan(target: &str) -> Result<(Vec<Part>, String, String)> {
             },
         ],
         crate::verify::digest(
-            format!("GamePKG Windows auditor v2\0{target}\0{AUDITOR_PINS}").as_bytes(),
+            format!("GamePKG Windows auditor v3\0{target}\0{AUDITOR_PINS}").as_bytes(),
         ),
         expected,
     ))

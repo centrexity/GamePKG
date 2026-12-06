@@ -1807,13 +1807,14 @@ cancellation. A running task can observe its own numeric identity/cancel flag;
 no TaskContext, native thread ID or callback pointer enters game source. The
 runtime resolves only its bounded reviewed jobs against the current thread.
 
-Windows auditors install `llvm-nm.exe` with the matching official Rust component's
-`libgcc_s_seh-1.dll` (x64) or `libgcc_s_dw2-1.dll` (i686), and
-`libwinpthread-1.dll`, side by side. Both archives and the complete curated
-payload inventory are pinned and verified. Only those exact executable/DLL
-paths and notices are extracted; other compiler/tools are not installed into
-the auditor directory. The cache/receipt binds DLL identities as well as nm.
-Neither PATH-provided DLLs nor an unrelated MinGW install are prerequisites.
+Windows auditors install `llvm-nm.exe` and `llvm-strip.exe` with the matching
+official Rust component's `libgcc_s_seh-1.dll` (x64) or
+`libgcc_s_dw2-1.dll` (i686), and `libwinpthread-1.dll`, side by side. Both
+archives and the complete curated payload inventory are pinned and verified.
+Only those exact executable/DLL paths and notices are extracted; other
+compiler/tools are not installed into the auditor directory. The cache/receipt
+binds every tool and DLL identity. Neither PATH-provided DLLs nor an unrelated
+MinGW install are prerequisites.
 
 
 The i686 native port layout requires a large-address-aware PE and user address space
