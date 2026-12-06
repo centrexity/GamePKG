@@ -229,8 +229,11 @@ def main():
             binary = binaries[0]
             assert executable_architecture(binary, True) == arch
             receipt = json.loads(binary.with_suffix(".receipt").read_bytes()[64:])
-            assert receipt["format"] == 3
+            assert receipt["format"] == 4
             assert receipt["bootstrap"] == "InProcess"
+            assert "lto=off" in receipt["link_arguments"]
+            assert "link-arg=-no-pie" not in receipt["link_arguments"]
+            assert receipt["strip_arguments"] == ["--strip-all"]
             attestation = receipt["source"]
             assert attestation["scanner_policy"] == "gamepkg-source-scan-v2"
             assert attestation["archive_digest"] == hashlib.sha256(package.read_bytes()).hexdigest()

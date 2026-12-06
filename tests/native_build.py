@@ -76,8 +76,11 @@ def main():
             contents = binary.read_bytes()
             assert contents.startswith(b"\x7fELF")
             receipt = json.loads(binary.with_suffix(".receipt").read_bytes()[64:])
-            assert receipt["format"] == 3
+            assert receipt["format"] == 4
             assert receipt["bootstrap"] == "InProcess"
+            assert "lto=off" in receipt["link_arguments"]
+            assert "link-arg=-no-pie" in receipt["link_arguments"]
+            assert receipt["strip_arguments"] == ["--strip-all"]
             assert receipt["binary"] == hashlib.sha256(contents).hexdigest()
             attestation = receipt["source"]
             assert attestation["scanner_policy"] == "gamepkg-source-scan-v2"
