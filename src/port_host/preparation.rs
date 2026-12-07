@@ -921,7 +921,7 @@ fn run(
     audited: Option<&Path>,
     plan: &Plan,
     args: &[OsString],
-    low_priority: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] low_priority: bool,
 ) -> Result<()> {
     #[cfg(target_os = "linux")]
     {

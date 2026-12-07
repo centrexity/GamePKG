@@ -14,6 +14,7 @@ pub(crate) const SERVICE_MEMORY_BUDGET: std::ops::RangeInclusive<u64> =
 pub(crate) const MAX_TOOL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const DIAGNOSTICS: usize = 1024 * 1024;
 /// Nice value for optional low-priority game builds and WSL workers.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) const LOW_PRIORITY_NICE: i32 = 10;
 pub struct Output {
     pub status: ExitStatus,

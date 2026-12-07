@@ -21,6 +21,8 @@ fn unavailable_compiler_exchange_rejects_before_creating_output() {
             &root.path().join("exchange"),
             "glsl",
             true,
+            None,
+            None,
         )
         .unwrap_err();
         assert!(error
