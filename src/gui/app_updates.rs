@@ -2,7 +2,8 @@ use super::{App, Work};
 use eframe::egui;
 impl App {
     pub(super) fn start_app_update_check(&mut self) {
-        if self.game_window
+        if crate::flatpak::active()
+            || self.game_window
             || !self
                 .applied_settings
                 .as_ref()
@@ -69,6 +70,17 @@ impl App {
         }
     }
     pub(super) fn app_update_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if crate::flatpak::active() {
+            ui.heading("GamePKG updates");
+            ui.label("This copy is managed by Flatpak. Update it through your software center.");
+            ui.label(format!("Installed version: {}", env!("CARGO_PKG_VERSION")));
+            ui.hyperlink_to(
+                "Official releases",
+                "https://github.com/centrexity/GamePKG/releases",
+            );
+            ui.separator();
+            return;
+        }
         ui.heading("GamePKG updates");
         ui.checkbox(
             &mut self.settings_draft.check_app_updates_on_startup,

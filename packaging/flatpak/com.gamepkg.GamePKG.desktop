@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=GamePKG
+GenericName=Game Package Manager
+Comment=Inspect, verify and build source-first signed game packages
+Exec=gamepkg-flatpak
+Icon=com.gamepkg.GamePKG
+Terminal=false
+Categories=Game;
+Keywords=game;package;source;build;port;
+StartupNotify=true
+StartupWMClass=gamepkg-gui

@@ -1,0 +1,35 @@
+app-id: com.gamepkg.GamePKG
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+command: gamepkg-flatpak
+separate-locales: false
+finish-args:
+  # GamePKG builds and runs games on the host, where its bubblewrap sandboxes,
+  # systemd scopes, Rust toolchain and display services are available.
+  - --talk-name=org.freedesktop.Flatpak
+  - --env=GAMEPKG_FLATPAK=1
+modules:
+  - name: gamepkg
+    only-arches:
+      - x86_64
+    buildsystem: simple
+    build-commands:
+      - cp -a gamepkg-0.3.1-linux-x86_64/. /app/
+      - cc -O2 -o /app/bin/gamepkg-flatpak gamepkg-flatpak.c
+      - cp /app/bin/gamepkg-flatpak /app/bin/gamepkg-flatpak-cli
+      - install -Dm644 com.gamepkg.GamePKG.desktop /app/share/applications/com.gamepkg.GamePKG.desktop
+      - install -Dm644 com.gamepkg.GamePKG.metainfo.xml /app/share/metainfo/com.gamepkg.GamePKG.metainfo.xml
+      - for size in 16 24 32 48 64 128 256 512; do install -Dm644 "icons/com.gamepkg.GamePKG-$size.png" "/app/share/icons/hicolor/${size}x${size}/apps/com.gamepkg.GamePKG.png"; done
+    sources:
+      - type: archive
+        url: https://github.com/centrexity/GamePKG/releases/download/v0.3.1/gamepkg-0.3.1-linux-x86_64.tar.gz
+        sha256: 8cd15110702d1454d11c026cb06c7a4a48b386f4e13b3f76ea5ea4e9432f1933
+      - type: file
+        path: gamepkg-flatpak.c
+      - type: file
+        path: com.gamepkg.GamePKG.desktop
+      - type: file
+        path: com.gamepkg.GamePKG.metainfo.xml
+      - type: dir
+        path: icons

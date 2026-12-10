@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.gamepkg.GamePKG</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>GamePKG</name>
+  <summary>Inspect, verify and build source-first signed game packages</summary>
+  <developer id="com.gamepkg">
+    <name>GamePKG</name>
+  </developer>
+  <description>
+    <p>
+      GamePKG installs signed game packages, verifies their creator signatures and
+      builds their source locally in an isolated process. Packages carry Rust
+      source, Slang shaders and archived assets instead of opaque executables.
+    </p>
+    <p>
+      The desktop library shows each installed game's creator fingerprint,
+      declared permissions and build state. Native packages build against the
+      host's shared input, graphics, audio, file, network and process services so
+      games run without direct access to the operating system.
+    </p>
+    <p>
+      Game catalogs and updates are signed and checked against the previous
+      release. A package that requires original game data asks for the ROM you
+      supply; no game media is included.
+    </p>
+  </description>
+  <launchable type="desktop-id">com.gamepkg.GamePKG.desktop</launchable>
+  <url type="homepage">https://gamepkg.com</url>
+  <url type="bugtracker">https://github.com/centrexity/GamePKG/issues</url>
+  <url type="vcs-browser">https://github.com/centrexity/GamePKG</url>
+  <categories>
+    <category>Game</category>
+    <category>Utility</category>
+  </categories>
+  <keywords>
+    <keyword>game</keyword>
+    <keyword>package</keyword>
+    <keyword>source</keyword>
+    <keyword>build</keyword>
+    <keyword>port</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.3.1" date="2026-12-10">
+      <description>
+        <p>Product version 0.3.1 with the guest ABI unchanged at 0.1.38.</p>
+      </description>
+    </release>
+  </releases>
+</component>

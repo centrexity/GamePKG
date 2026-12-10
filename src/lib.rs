@@ -111,8 +111,10 @@ mod network;
 mod random;
 
 pub mod app_updates;
+
 #[doc(hidden)]
 pub mod external_engine;
+mod flatpak;
 pub mod game_data;
 pub mod port_host;
 
