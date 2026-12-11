@@ -7,7 +7,10 @@ an installable `gamepkg-<version>-x86_64.flatpak` bundle:
 packaging/flatpak/build.sh dist/gamepkg-0.3.1-linux-x86_64.tar.gz
 ```
 
-The result and its `.sha256` are written next to the archive by default.
+The result and its `.sha256` are written to `~/gamepkg-flatpak` by default;
+pass `--output-dir DIR` to place them elsewhere. Building needs
+`org.freedesktop.Platform` and `org.freedesktop.Sdk` 25.08 installed for the
+current user.
 
 ## Why the bundle delegates to the host
 

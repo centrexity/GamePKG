@@ -26,7 +26,7 @@ done
 archive=$(cd "$(dirname "$archive")" && pwd)/$(basename "$archive")
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-top=$(tar -tzf "$archive" | head -1 | cut -d/ -f1)
+top=$(set +o pipefail; tar -tzf "$archive" | head -n1 | cut -d/ -f1)
 case "$top" in
     gamepkg-*-linux-x86_64) ;;
     *) echo "unexpected archive root: $top" >&2; exit 2 ;;
