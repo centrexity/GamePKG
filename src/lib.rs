@@ -114,6 +114,7 @@ pub mod app_updates;
 
 #[doc(hidden)]
 pub mod external_engine;
+#[cfg(feature = "gui")]
 mod flatpak;
 pub mod game_data;
 pub mod port_host;
