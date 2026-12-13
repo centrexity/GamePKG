@@ -4,11 +4,11 @@ The [shared native port service contract](PORT_SERVICES.md) covers input, window
 
 **Build**, **Rebuild**, and **Play** use the shared compatibility layer on
 supported desktop platforms. Every native game declares `native_services =
-true`. Standalone games export `game_main`. Tick-style games keep the audited
-2D compatibility adapter by declaring `native_service_entry = "game_tick"`
-and exporting `game_tick`; this is a service-runtime entry choice, not a
-separate native path. The creator signs the inputs, and GamePKG checks the
-source and audits the exact game objects before linking the compatibility layer.
+true` and exports `game_main`. The legacy 2D `game_tick` adapter is retired:
+packages that still declare `native_service_entry = "game_tick"` keep parsing
+and inspecting, but Build and Play reject them with a migration error. The
+creator signs the inputs, and GamePKG checks the source and audits the exact
+game objects before linking the compatibility layer.
 
 The app admits native builds and launches through this path only. Unmigrated
 packages can still be verified and updated using their existing creator

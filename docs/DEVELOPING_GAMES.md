@@ -8,7 +8,7 @@ Start with `examples/minimal` or `examples/good/input-game` in the source reposi
 
 ## Creator checklist
 
-1. Write `source/src/lib.rs` with `pub fn game_tick(input: u32, state: u64) -> u64`. Use direct function calls and checked source modules. The host adds the runtime bindings and export wrapper; do not add your own imports or export attributes.
+1. Write `source/src/lib.rs` with `pub fn game_tick(input: u32, state: u64) -> u64` for the Wasm guest ABI. Native service games instead export `game_main` and own their loop (the native `game_tick` adapter is retired). Use direct function calls and checked source modules. The host adds the runtime bindings and export wrapper; do not add your own imports or export attributes.
 2. Set a unique game ID, semantic version, runtime profile, and source lockfile hash in `manifest.toml`. Declare only the permissions you need, recommended memory, and hard memory limits. Players choose execution deadlines in Settings. Use `network = false` for offline games or `network = true` to enable internet and local-network access. No endpoint allowlist is required.
 3. Put assets under `assets/`, Slang source under `shaders/`, and include a thumbnail, license and credits. Paths must be portable relative paths with forward slashes, no traversal, device names or symlinks.
 4. Declare no Cargo dependencies. Include a root-only `source/Cargo.lock` and put its SHA-256 in `lockfile_sha256`. Do not vendor dependency replacements into your package.

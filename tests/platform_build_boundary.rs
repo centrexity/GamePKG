@@ -94,24 +94,27 @@ fn desktop_native_build_and_play_require_native_services() {
     let ordinary = gamepkg::manifest::Manifest::parse(old.as_bytes()).unwrap();
     assert!(!gamepkg::native::build_supported(&ordinary));
     assert!(!gamepkg::native::play_supported(&ordinary));
-    for entries in [
-        "native_services = true\n",
-        "native_services = true\nnative_service_entry = \"game_tick\"\n",
-    ] {
-        let text = format!("{entries}{old}");
-        let manifest = gamepkg::manifest::Manifest::parse(text.as_bytes()).unwrap();
-        let has_runtime = cfg!(all(
-            feature = "gui",
-            target_os = "linux",
-            target_arch = "x86_64"
-        )) || cfg!(all(
-            feature = "gui",
-            windows,
-            any(target_arch = "x86", target_arch = "x86_64")
-        ));
-        assert_eq!(gamepkg::native::build_supported(&manifest), has_runtime);
-        assert_eq!(gamepkg::native::play_supported(&manifest), has_runtime);
-    }
+    let entries = "native_services = true\n";
+    let text = format!("{entries}{old}");
+    let manifest = gamepkg::manifest::Manifest::parse(text.as_bytes()).unwrap();
+    let has_runtime = cfg!(all(
+        feature = "gui",
+        target_os = "linux",
+        target_arch = "x86_64"
+    )) || cfg!(all(
+        feature = "gui",
+        windows,
+        any(target_arch = "x86", target_arch = "x86_64")
+    ));
+    assert_eq!(gamepkg::native::build_supported(&manifest), has_runtime);
+    assert_eq!(gamepkg::native::play_supported(&manifest), has_runtime);
+    // The legacy tick adapter is retired; its manifest still parses so old
+    // packages report a migration error instead of a format error.
+    let tick = format!("native_services = true\nnative_service_entry = \"game_tick\"\n{old}");
+    let tick = gamepkg::manifest::Manifest::parse(tick.as_bytes()).unwrap();
+    assert!(tick.native_service_entry.is_game_tick());
+    assert!(!gamepkg::native::build_supported(&tick));
+    assert!(!gamepkg::native::play_supported(&tick));
     let removed = format!("native_tick = true\n{old}");
     assert!(gamepkg::manifest::Manifest::parse(removed.as_bytes()).is_err());
     let indexed = format!(

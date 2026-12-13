@@ -15,16 +15,15 @@ Record `port_host::build_identity()` in native build receipts alongside the host
 binary/compiler/target identities; it covers the service and generated binding
 sources so a changed SDK cannot reuse a stale source kit.
 
-## Native 2D service entry
+## Native 2D service entry (retired)
 
-A native service package can select the audited 2D compatibility entry with
-`native_service_entry = "game_tick"`. The game exports `game_tick(u32, u64)
--> u64`; GamePKG supplies the 2D bindings, game-state helper and host-driven
-tick loop inside the same native service runtime. The normal source scan runs
-before those audited helpers are staged, and the separate game object audit
-runs before linking. This is a compatibility entry choice, not a second native
-path: the package still declares `native_services = true` and uses the shared
-build, launch and permission pipeline.
+The audited 2D compatibility entry, selected with `native_service_entry =
+"game_tick"` and a `game_tick(u32, u64) -> u64` export, is retired. Packages
+that still declare it remain readable and inspectable so players see a clear
+migration error, but native Build and Play reject them. Native games export
+`game_main` and own their main loop through the shared service contract. The
+Wasm guest ABI keeps its `game_tick` entry; this retirement covers only the
+native service entry.
 
 The adapter uses a 640 × 480 logical canvas scaled to fit the game window.
 It reads logical keyboard and controller input and uses the monotonic clock
@@ -1746,7 +1745,7 @@ A save-enabled native compatibility manifest may set `hard_save_bytes` in
 `[limits]`. The Linux Build and Play path uses that aggregate logical byte
 allowance. Accepted values range from 1 byte through 64 MiB. The quota includes
 staged files during replacement. Manifests without the setting retain 1 MiB
-for native service games. The 2D `game_tick` service entry uses the same default. Wasm save limits and
+for native service games. Wasm save limits and
 the separately verified read-only previous-save snapshot retain their own
 bounds. `recommended_storage_bytes` remains an estimate of total storage.
 
@@ -3463,12 +3462,13 @@ App SDK identity, installed binaries, pinned ports submodule and admission gates
 remain unchanged. The checked helper and image fixtures do not complete the
 full generated Rust, NV2A renderer/media or Linux/Windows launcher migration.
 
-### Native 2D service entry
+### Native 2D service entry (retired)
 
 Signed engine-free core packages with `native_services = true` and
-`native_service_entry = "game_tick"` use the normal native Build and Play
-actions on supported desktop platforms. The package supplies a safe
-`game_tick(input: u32, state: u64) -> u64` and dependency-free game source.
+`native_service_entry = "game_tick"` were the 2D compatibility entry. It is
+retired: such packages remain inspectable but native Build and Play reject
+them. Use `game_main` with the shared service contract instead. The historical
+description below documents the removed adapter's behavior.
 The game gets its own Vulkan window and process. The separately selected Wasm
 build remains available. This profile uses embedded assets and does not
 provide direct device access, networking, or ROMs.

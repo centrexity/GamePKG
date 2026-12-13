@@ -83,27 +83,48 @@ fn audited_collection_helper(name: &str) -> bool {
     else {
         return false;
     };
+    let mut depth = 0i32;
+    for byte in args.bytes() {
+        match byte {
+            b'<' => depth += 1,
+            b'>' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
     !args.is_empty()
-        && args.len() <= 256
+        && args.len() <= 512
+        && depth == 0
+        && !args.contains("grow_one")
         && args.split(',').count() <= 2
         && args.split(',').all(|argument| {
             !argument.is_empty()
-                && argument.len() <= 128
+                && argument.len() <= 256
                 && argument
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':'))
+                    .all(|byte| byte.is_ascii_graphic() || byte == b' ')
         })
 }
 
-/// The one collection helper that pinned-toolchain pass-2 LTO may instantiate
-/// inside an optimized guest object. The exact compiler-emitted mangled/hash
-/// form is allowlisted and bound by the receipt's toolchain identity; a
-/// differently mangled or game-supplied definition of the same helper fails.
-const LTO_GROW_ONE_DEFINITION: &str =
-    "_ZN5alloc7raw_vec19RawVec$LT$T$C$A$GT$8grow_one17h4467018feba07cc8E";
-
+/// The collection helper that pass-2 LTO may instantiate inside an optimized
+/// guest object. Its monomorphized hash names the concrete element type and
+/// the instantiating crate, so every game and every toolchain produces a
+/// different compiler-emitted symbol. Admit only the reviewed semantic shape
+/// (the same shape already accepted for imports), never a crate/namespace
+/// prefix and never one hard-coded hash.
 fn audited_collection_definition(symbol: &str) -> bool {
-    symbol == LTO_GROW_ONE_DEFINITION
+    let symbol = symbol
+        .strip_prefix('_')
+        .filter(|_| symbol.starts_with("__R") || symbol.starts_with("__ZN"))
+        .unwrap_or(symbol);
+    let Ok(name) = rustc_demangle::try_demangle(symbol) else {
+        return false;
+    };
+    audited_collection_helper(&format!("{name:#}"))
 }
 
 fn rust_runtime(symbol: &str) -> bool {
@@ -861,9 +882,17 @@ mod tests {
     use super::*;
     #[test]
     fn fat_lto_collection_helper_definition_is_allowed() {
-        let symbol = "_ZN5alloc7raw_vec19RawVec$LT$T$C$A$GT$8grow_one17h4467018feba07cc8E";
-        assert!(audited_collection_definition(symbol));
-        check_symbols([], [symbol]).unwrap();
+        for symbol in [
+            "_ZN5alloc7raw_vec19RawVec$LT$T$C$A$GT$8grow_one17h4467018feba07cc8E",
+            "_ZN5alloc7raw_vec19RawVec$LT$T$C$A$GT$8grow_one17h25a3b6bc11d5e334E",
+            "_RNvMs0_NtCs8Ty2CzGA6U3_5alloc7raw_vecINtB5_6RawVecmE8grow_oneCs3Lf5adVEejH_9game_unit",
+        ] {
+            assert!(audited_collection_definition(symbol), "{symbol}");
+            check_symbols([], [symbol]).unwrap();
+        }
+        assert!(!audited_collection_definition(
+            "_ZN4core3ptr13drop_in_place17h0123456789abcdefE"
+        ));
     }
 
     #[test]
@@ -927,13 +956,14 @@ mod tests {
             [],
         )
         .unwrap();
+        // Collection growth is the one runtime helper the optimizer may
+        // instantiate inside the game object itself; its shape is checked
+        // separately. Every other trap stays import-only.
         for symbol in [
             bounds,
             v0_bounds,
             alloc,
             v0_copy_len,
-            grow_one,
-            v0_grow_one,
             "gamepkg_local_call",
             "gamepkg_port_utf8_validate",
             "_gamepkg_port_utf8_validate",

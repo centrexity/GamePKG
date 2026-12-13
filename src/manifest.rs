@@ -121,8 +121,10 @@ pub enum NativeGraphics {
     TexturedV1,
     TexturedV2,
 }
-/// Host-generated native compatibility entry. `game_tick` links the audited 2D
-/// tick adapter; `game_main` calls the game's standalone service entry.
+/// Host-generated native compatibility entry. `game_main` calls the game's
+/// standalone service entry. The legacy `game_tick` adapter is retired and is
+/// rejected at Build/Play time; it stays parseable so old packages report a
+/// clear migration error instead of a manifest failure.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeServiceEntry {
@@ -344,7 +346,7 @@ impl Manifest {
         }
         anyhow::ensure!(
             m.removed_native_tick.is_none(),
-            "native_tick has been removed; use native_services with native_service_entry = \"game_tick\""
+            "native_tick has been removed; use native_services with native_service_entry = \"game_main\""
         );
         for (label, value, max, multiline) in [
             ("title", m.title.as_deref(), 256, false),

@@ -233,6 +233,10 @@ pub(crate) fn require_compatibility(manifest: &crate::manifest::Manifest) -> Res
         "This package requires migration to GamePKG native services before native Build or Play."
     );
     ensure!(
+        !manifest.native_service_entry.is_game_tick(),
+        "game_tick is no longer supported; migrate the package to native_service_entry = \"game_main\"."
+    );
+    ensure!(
         cfg!(all(
             feature = "gui",
             any(
