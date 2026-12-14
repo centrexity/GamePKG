@@ -1349,12 +1349,15 @@ remain unchanged; adding native native port layouts does not bypass them.
 
 `gamepkg_local_call` executes inside the confined child. It never forwards an
 arbitrary syscall or a pointer to the broker. Bootstrap alone installs
-`local_runtime::Runtime`, fixed windows and reviewed task entry table before
+`local_runtime::Runtime`, backing windows and reviewed task entry table before
 calling checked game code. Games receive opaque IDs and offsets, not native
-addresses, handles, Runtime objects or function pointers. At most 32 fixed
+addresses, handles, Runtime objects or function pointers. At most 32 backing
 windows, 256 reviewed task entries, 32 tasks and 128 synchronization objects.
-Window bases/lengths are 64 KiB aligned, nonoverlapping and end at or below
-4 GiB; all commit/protect/decommit ranges are 4 KiB aligned. Modes are
+Explicit fixed window bases/lengths are 64 KiB aligned, nonoverlapping and end
+at or below 4 GiB. A bootstrap base of zero instead requests OS-selected backing
+with a 64 KiB aligned length; these independent reservations may reside above
+4 GiB on 64-bit hosts and never expose their addresses to games. All
+commit/protect/decommit ranges are 4 KiB aligned. Modes are
 0 inaccessible, 1 read-only, 2 read/write; commit accepts 1/2 only. Executable
 pages and arbitrary address selection are never available. Transfer copies are
 bounded to 1 MiB. The separate opaque-window copy operation moves at most
@@ -1366,7 +1369,7 @@ opaque backing windows, in listing order: main RAM 64 MiB, contiguous RAM
 64 MiB, and flash 1 MiB. The existing `NativeRam` preset still supplies only
 one 64 MiB window. Both work on the four x86/x86_64 Linux/Windows build targets;
 they do not require the i686-only fixed guest-address native port presets. The native
-bootstrap reserves these banks at host-selected internal addresses before game
+bootstrap reserves these banks at OS-selected internal addresses before game
 entry. All pages initially remain inaccessible. Local op 1 returns only IDs and
 lengths; commit/protect/decommit and copied transfers retain their existing
 validation, modes and bounds. All 129 MiB plus per-page metadata are charged
@@ -3540,3 +3543,9 @@ matching the existing separation for the in-process runtime. Structural checks,
 bitcode rejection, pinned toolchain/runtime identities, executable receipts,
 signed memory enforcement, publisher verification and process confinement stay
 in force. Standalone images can still use the stricter `Confined` import audit.
+
+In 0.4.2, NativeRam, NativeMemory and NativeServices use relocatable backing
+(base zero in the trusted bootstrap). This avoids collisions with ASLR heaps.
+I686FixedLayout and CustomEditionI686 retain their required fixed bases and fail
+safely on collisions. Backing sizes, signed charges, opaque IDs, guest aliases,
+page permissions and object auditing are unchanged.

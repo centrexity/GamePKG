@@ -1281,37 +1281,40 @@ fn service_scratch_memory_is_private_bounded_and_atomic_without_larger_records()
         if matches!(target, Target::Windows64 | Target::Windows32) {
             continue;
         }
-        let mut owner = Owner::start(
-            &artifact,
-            Silent,
-            Grants::default(),
-            256 * 1024 * 1024,
-            || {},
-        )
-        .unwrap();
-        let end = Instant::now() + Duration::from_secs(30);
-        let mut events = vec![];
-        loop {
-            owner.dispatch(16);
+        // Exercise fresh ASLR layouts, not only one lucky process launch.
+        for _ in 0..16 {
+            let mut owner = Owner::start(
+                &artifact,
+                Silent,
+                Grants::default(),
+                256 * 1024 * 1024,
+                || {},
+            )
+            .unwrap();
+            let end = Instant::now() + Duration::from_secs(30);
+            let mut events = vec![];
+            loop {
+                owner.dispatch(16);
+                let (batch, lost) = owner.host.take_diagnostics();
+                assert_eq!(lost, 0);
+                events.extend(batch);
+                if let Some(code) = owner.poll().unwrap() {
+                    assert_eq!(code, 0, "{}", owner.diagnostics());
+                    break;
+                }
+                assert!(Instant::now() < end, "{}", owner.diagnostics());
+                std::thread::sleep(Duration::from_millis(1));
+            }
             let (batch, lost) = owner.host.take_diagnostics();
             assert_eq!(lost, 0);
             events.extend(batch);
-            if let Some(code) = owner.poll().unwrap() {
-                assert_eq!(code, 0, "{}", owner.diagnostics());
-                break;
-            }
-            assert!(Instant::now() < end, "{}", owner.diagnostics());
-            std::thread::sleep(Duration::from_millis(1));
+            assert_eq!(events.len(), 2, "{events:?}");
+            assert_eq!(events[0].code, 0x53435241);
+            assert_eq!(events[0].values, [4, 1048576, 12312, 65536]);
+            assert_eq!(events[1].code, 0x534352ff);
+            assert_eq!(events[1].values, [0]);
+            owner.stop().unwrap();
         }
-        let (batch, lost) = owner.host.take_diagnostics();
-        assert_eq!(lost, 0);
-        events.extend(batch);
-        assert_eq!(events.len(), 2, "{events:?}");
-        assert_eq!(events[0].code, 0x53435241);
-        assert_eq!(events[0].values, [4, 1048576, 12312, 65536]);
-        assert_eq!(events[1].code, 0x534352ff);
-        assert_eq!(events[1].values, [0]);
-        owner.stop().unwrap();
     }
 }
 

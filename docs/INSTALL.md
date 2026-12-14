@@ -1,11 +1,11 @@
-# Install GamePKG 0.4.1 on Linux
+# Install GamePKG 0.4.2 on Linux
 
 Verify and extract the portable archive into a folder you control:
 
 ```sh
-sha256sum -c gamepkg-0.4.1-linux-x86_64.tar.gz.sha256
-tar -xzf gamepkg-0.4.1-linux-x86_64.tar.gz
-cd gamepkg-0.4.1-linux-x86_64
+sha256sum -c gamepkg-0.4.2-linux-x86_64.tar.gz.sha256
+tar -xzf gamepkg-0.4.2-linux-x86_64.tar.gz
+cd gamepkg-0.4.2-linux-x86_64
 ./bin/gamepkg-gui
 ```
 
@@ -45,7 +45,7 @@ memory limits, scoped saves, publisher identity and source/object admission.
 
 Version 0.4.0 retired Tick/Wasm Build, Play and web export. Legacy examples and
 packages remain inspectable but need migration to native `game_main` services;
-the included older demos are not a ready-to-play catalog for 0.4.1.
+the included older demos are not a ready-to-play catalog for 0.4.2.
 
 ROMs and original game data are supplied by you and are never included in the
 app. Select each required file on the game's page; locations are remembered

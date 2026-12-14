@@ -105,19 +105,19 @@ impl LocalLayout {
     fn windows(self) -> &'static [super::local_runtime::Window] {
         use super::local_runtime::Window;
         const MAIN: Window = Window {
-            address: 0x20000000,
+            address: 0,
             bytes: 0x04000000,
         };
         const CONTIGUOUS: Window = Window {
-            address: 0x24000000,
+            address: 0,
             bytes: 0x04000000,
         };
         const FLASH: Window = Window {
-            address: 0x28000000,
+            address: 0,
             bytes: 0x00100000,
         };
         const SCRATCH: Window = Window {
-            address: 0x29000000,
+            address: 0,
             bytes: 0x00100000,
         };
         const GUEST_IMAGE_RAM: Window = Window {
@@ -2124,5 +2124,37 @@ mod receipt_tests {
         // check forces a complete revalidation of the file actually launched.
         fs::write(&executable, b"changed after validation").unwrap();
         assert!(artifact.executable().is_err());
+    }
+}
+
+#[cfg(test)]
+mod backing_layout_tests {
+    use super::LocalLayout;
+
+    #[test]
+    fn opaque_presets_relocate_while_guest_pointer_presets_remain_fixed() {
+        for layout in [
+            LocalLayout::NativeRam,
+            LocalLayout::NativeMemory,
+            LocalLayout::NativeServices,
+        ] {
+            assert!(layout.windows().iter().all(|window| window.address == 0));
+        }
+        assert_eq!(
+            LocalLayout::NativeServices
+                .windows()
+                .iter()
+                .map(|w| w.bytes)
+                .sum::<u64>(),
+            130 * 1024 * 1024
+        );
+        assert_eq!(
+            LocalLayout::I686FixedLayout.windows()[0].address,
+            0x80000000
+        );
+        assert_eq!(
+            LocalLayout::CustomEditionI686.windows()[1].address,
+            0x40440000
+        );
     }
 }

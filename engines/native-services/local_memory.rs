@@ -1,5 +1,5 @@
 //! Trusted child-local memory implementation; never compiled as game source.
-//! The bootstrap fixes address windows before executing any game entry point.
+//! The bootstrap reserves address windows before executing any game entry point.
 #[cfg(any(target_os = "linux", windows))]
 use std::ffi::c_void;
 use std::io;
@@ -36,8 +36,7 @@ impl Mapping {
     pub fn reserve(address: u64, bytes: u64) -> io::Result<Self> {
         let address = usize::try_from(address).map_err(|_| io::ErrorKind::InvalidInput)?;
         let bytes = usize::try_from(bytes).map_err(|_| io::ErrorKind::InvalidInput)?;
-        if address == 0
-            || bytes == 0
+        if bytes == 0
             || address % 65536 != 0
             || bytes % 65536 != 0
             || address.checked_add(bytes).is_none()
@@ -50,7 +49,7 @@ impl Mapping {
                 address as *mut c_void,
                 bytes,
                 0,
-                0x02 | 0x20 | 0x4000 | 0x100000,
+                0x02 | 0x20 | 0x4000 | if address == 0 { 0 } else { 0x100000 },
                 -1,
                 0,
             )
@@ -64,7 +63,7 @@ impl Mapping {
             if actual.is_null() || actual as usize == usize::MAX {
                 return Err(io::Error::last_os_error());
             }
-            if actual as usize != address {
+            if address != 0 && actual as usize != address {
                 #[cfg(target_os = "linux")]
                 unsafe {
                     munmap(actual, bytes);
@@ -75,7 +74,10 @@ impl Mapping {
                 }
                 return Err(io::ErrorKind::AddrInUse.into());
             }
-            Ok(Self { address, bytes })
+            Ok(Self {
+                address: actual as usize,
+                bytes,
+            })
         }
     }
     fn page_range(&self, offset: u64, bytes: u64) -> io::Result<(usize, usize)> {
@@ -234,5 +236,39 @@ impl Drop for Mapping {
         unsafe {
             VirtualFree(self.address as *mut c_void, 0, 0x8000);
         }
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relocatable_reservations_are_distinct_and_preserve_page_lifecycle() {
+        let a = Mapping::reserve(0, 65536).unwrap();
+        let b = Mapping::reserve(0, 65536).unwrap();
+        assert_ne!(a.address, b.address);
+        assert!(Mapping::reserve(a.address as u64 & !65535, 65536).is_err());
+        a.commit(0, PAGE, 2).unwrap();
+        b.commit(0, PAGE, 2).unwrap();
+        unsafe {
+            a.write(0, &[42]);
+            b.write(0, &[19]);
+            let mut value = [0];
+            a.read(0, &mut value);
+            assert_eq!(value, [42]);
+            b.read(0, &mut value);
+            assert_eq!(value, [19]);
+        }
+        a.protect(0, PAGE, 1).unwrap();
+        a.decommit(0, PAGE).unwrap();
+        a.commit(0, PAGE, 2).unwrap();
+        unsafe {
+            let mut value = [1];
+            a.read(0, &mut value);
+            assert_eq!(value, [0]);
+        }
+        assert!(a.commit(65536, PAGE, 2).is_err());
+        assert!(Mapping::reserve(0, 1).is_err());
     }
 }

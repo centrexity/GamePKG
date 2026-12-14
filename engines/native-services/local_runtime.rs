@@ -33,6 +33,7 @@ fn id() -> Result<u64> {
 /// Bootstrap-owned layout. No game-selected base or executable permission.
 #[derive(Clone, Copy)]
 pub struct Window {
+    /// Zero requests OS-selected backing; nonzero requires this exact base.
     pub address: u64,
     pub bytes: u64,
 }
@@ -458,16 +459,19 @@ impl Runtime {
                 .ok_or(Error::Invalid)?;
             if window.bytes == 0
                 || end > 0x1_0000_0000
-                || ranges.iter().any(|&(a, b)| window.address < b && end > a)
+                || (window.address != 0
+                    && ranges.iter().any(|&(a, b)| window.address < b && end > a))
             {
                 return Err(Error::Invalid);
             }
-            ranges.push((window.address, end));
+            if window.address != 0 {
+                ranges.push((window.address, end));
+            }
         }
         Ok(charge)
     }
 
-    /// Reserve every fixed window before any game runs. On partial failure,
+    /// Reserve every backing window before any game runs. On partial failure,
     /// already-created reservations are dropped.
     pub fn new(
         windows: &[Window],
@@ -1875,5 +1879,29 @@ mod mutex_observation_boundaries {
             .unwrap();
         assert_eq!(runtime.join(job), Ok(42));
         runtime.release_sync_typed(id, 2).unwrap();
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod relocatable_tests {
+    use super::*;
+
+    #[test]
+    fn independent_backings_retain_budget_and_fixed_overlap_checks() {
+        let windows = [Window {
+            address: 0,
+            bytes: 65536,
+        }; 4];
+        let budget = Runtime::required_budget(&windows, 0, 65536).unwrap();
+        assert!(Runtime::new(&windows, vec![], budget - 1, 0, 65536).is_err());
+        for _ in 0..128 {
+            let runtime = Runtime::new(&windows, vec![], budget, 0, 65536).unwrap();
+            drop(runtime);
+        }
+        let fixed = [Window {
+            address: 0x20000000,
+            bytes: 65536,
+        }; 2];
+        assert!(Runtime::required_budget(&fixed, 0, 65536).is_err());
     }
 }
