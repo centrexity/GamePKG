@@ -11,6 +11,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// 0.4.0 supports native game_main ports only. Keep legacy package parsing
+/// available so installed libraries can report migration requirements.
+pub(crate) const fn tick_runtime_supported() -> bool {
+    false
+}
+pub(crate) fn require_tick_runtime() -> Result<()> {
+    anyhow::ensure!(
+        tick_runtime_supported(),
+        "Tick/Wasm support was retired in 0.4.0; migrate to native game_main services"
+    );
+    Ok(())
+}
+
 pub(crate) struct BuildChange(fs::File);
 impl BuildChange {
     pub(crate) fn acquire(root: &Path, id: &str) -> Result<Self> {
@@ -76,7 +89,9 @@ pub(crate) fn is_built_verified(
     manifest: &Manifest,
     identity: &VerifiedIdentity,
 ) -> Result<bool> {
-    if !crate::build_policy::supported(manifest.builtin_engine.as_deref()) {
+    if !tick_runtime_supported()
+        || !crate::build_policy::supported(manifest.builtin_engine.as_deref())
+    {
         return Ok(false);
     }
 
@@ -177,6 +192,7 @@ pub(crate) fn artifact_has_tick(bytes: &[u8]) -> bool {
     found
 }
 pub fn compile(root: &Path, id: &str) -> Result<()> {
+    require_tick_runtime()?;
     crate::build_policy::require(
         registry::installed_manifest(root, id)?
             .builtin_engine
@@ -203,6 +219,7 @@ pub(crate) fn compile_for_repair(
     id: &str,
     _guard: &crate::registry::LibraryChange,
 ) -> Result<()> {
+    require_tick_runtime()?;
     #[cfg(windows)]
     {
         crate::windows_build::compile(root, id, Some(_guard))
@@ -217,6 +234,7 @@ pub(crate) fn compile_with_settings(
     id: &str,
     settings: &crate::settings::Settings,
 ) -> Result<()> {
+    require_tick_runtime()?;
     if !cfg!(target_os = "linux") {
         bail!("isolated builds currently require Linux and bubblewrap");
     }
@@ -451,6 +469,9 @@ pub fn package_target(
     seed: &[u8; 32],
     native: bool,
 ) -> Result<()> {
+    if !native {
+        require_tick_runtime()?;
+    }
     let root = fs::canonicalize(directory)?;
     let parent = fs::canonicalize(
         output
@@ -493,6 +514,30 @@ pub fn package_target(
 #[cfg(test)]
 mod tests {
     use super::artifact_has_tick;
+
+    #[test]
+    fn tick_build_and_runtime_are_retired() {
+        let root = tempfile::tempdir().unwrap();
+        let error = super::compile(root.path(), "legacy").unwrap_err();
+        assert!(error.to_string().contains("retired in 0.4.0"));
+        assert!(super::compile_with_settings(
+            root.path(),
+            "legacy",
+            &crate::settings::Settings::default()
+        )
+        .is_err());
+        let manifest =
+            crate::manifest::Manifest::parse(include_bytes!("../examples/minimal/manifest.toml"))
+                .unwrap();
+        assert!(crate::runtime::Game::from_bytes(b"", &manifest)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("retired in 0.4.0"));
+        assert!(
+            crate::web_export::export(root.path(), "legacy", &root.path().join("web")).is_err()
+        );
+    }
     #[test]
     fn game_build_locks_are_exclusive_and_release_on_drop() {
         let root = tempfile::tempdir().unwrap();

@@ -15,6 +15,27 @@ pub fn build_in_process(
     plan: &Plan,
     pipelines: Option<VerifiedPipelines>,
 ) -> Result<Artifact> {
+    build_with_optimization(cache, sources, plan, pipelines, false)
+}
+
+/// Rebuild the trusted runtime and dependencies with one optimized codegen unit.
+/// Game sources still pass the independent source/object audit before linking.
+pub fn build_in_process_optimized(
+    cache: &Path,
+    sources: &CheckedSources,
+    plan: &Plan,
+    pipelines: Option<VerifiedPipelines>,
+) -> Result<Artifact> {
+    build_with_optimization(cache, sources, plan, pipelines, true)
+}
+
+fn build_with_optimization(
+    cache: &Path,
+    sources: &CheckedSources,
+    plan: &Plan,
+    pipelines: Option<VerifiedPipelines>,
+    optimized: bool,
+) -> Result<Artifact> {
     if plan.target.windows() {
         ensure!(
             sources.manifest().native_graphics.is_some() == pipelines.is_some(),
@@ -25,7 +46,7 @@ pub fn build_in_process(
         Some(pipelines) => pipelines.into_payload(sources)?,
         None => empty_payload(),
     };
-    link_runtime(cache, sources, plan, payload)
+    link_runtime(cache, sources, plan, payload, optimized)
 }
 
 /// Legacy image-only helper. Indexed builds pass their verified pipeline to
@@ -57,6 +78,7 @@ fn link_runtime(
     sources: &CheckedSources,
     plan: &Plan,
     payload: PipelinePayload,
+    optimized: bool,
 ) -> Result<Artifact> {
     ensure!(
         matches!(
@@ -68,6 +90,10 @@ fn link_runtime(
     if plan.target.windows() {
         super::super::process::require_windows_compatibility(sources.manifest())?;
     }
+    ensure!(
+        plan.optimized_runtime() == optimized,
+        "runtime optimization plan mismatch"
+    );
     let compatibility = Source::open(cache)?;
     let checkout = compatibility.root();
     let tools = tools(cache, plan.target)?;
@@ -165,10 +191,10 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
     if cfg!(target_os = "linux") && plan.target.windows() {
         command.args(["--target", plan.target.triple()]);
     }
-    // The final link keeps the audited guest/runtime ABI. Pass 2 has already
-    // consumed LTO while compiling the guest object; moving LTO here would
-    // remove the closed runtime symbols that object imports. Full stripping
-    // happens in finish(), after the import audit.
+    // Pass 2 consumed game bitcode before the audit boundary. Optimized builds
+    // use one codegen unit across the trusted runtime and its dependencies.
+    // Host LTO stays off to preserve imported Rust compiler-runtime symbols.
+    // Full stripping happens in finish(), after the import audit.
     let mut rustc_arguments = vec![
         "--".to_owned(),
         "--cfg".to_owned(),
@@ -191,6 +217,11 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
         .env_remove("CARGO_INCREMENTAL")
         .env("CARGO_PROFILE_NATIVE_SERVICE_OPT_LEVEL", "3")
         .env("CARGO_PROFILE_NATIVE_SERVICE_LTO", "false")
+        .env(
+            "CARGO_PROFILE_NATIVE_SERVICE_CODEGEN_UNITS",
+            if optimized { "1" } else { "16" },
+        )
+        .env("CARGO_PROFILE_NATIVE_SERVICE_INCREMENTAL", "false")
         .env("CARGO_PROFILE_NATIVE_SERVICE_DEBUG", "0")
         .env_remove("GAMEPKG_NATIVE_SDK_SHA256")
         .env_remove("GAMEPKG_NATIVE_SDK_PIN")
@@ -224,7 +255,7 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
             .env("CARGO_TARGET_DIR", link_path(&target.canonicalize()?)?);
     }
     let decoder_hash = if sources.manifest().uses_service_runtime()
-        && sources.manifest().native_service_entry.is_game_tick()
+        && sources.manifest().native_service_entry.is_game_main()
         && sources.manifest().limits.music_memory_bytes.is_some()
     {
         let decoder = crate::audio_decode::bundled_bytes()?;
@@ -268,7 +299,7 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
     };
     let toolchain = crate::verify::digest(
         format!(
-            "{}\0{cargo_hash}\0{c_identity}\0{PROFILE}\0opt-level=3\0{link_policy}",
+            "{}\0{cargo_hash}\0{c_identity}\0{PROFILE}\0optimized={optimized}\0opt-level=3\0{link_policy}",
             tools.identity
         )
         .as_bytes(),

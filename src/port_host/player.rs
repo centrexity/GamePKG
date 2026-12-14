@@ -72,6 +72,25 @@ struct WindowBackend {
     closed: bool,
     split: crate::launch_options::SplitArgs,
 }
+
+/// Apply capture only while the owned window is focused. Unlocking must remain
+/// available after focus loss, including when the game keeps requesting a grab.
+fn set_cursor_grab<E>(
+    focused: bool,
+    locked: bool,
+    mut apply: impl FnMut(CursorGrabMode) -> std::result::Result<(), E>,
+) -> ServiceResult<()> {
+    if locked && !focused {
+        return Err(Error::Denied);
+    }
+    let result = if locked {
+        apply(CursorGrabMode::Locked).or_else(|_| apply(CursorGrabMode::Confined))
+    } else {
+        apply(CursorGrabMode::None)
+    };
+    result.map_err(|_| Error::Unsupported)
+}
+
 impl WindowBackend {
     fn observed(&self) -> WindowState {
         let size = self.window.inner_size();
@@ -106,14 +125,9 @@ impl Backend for WindowBackend {
                 self.desktop.window(command)?;
             }
             WindowCommand::CursorLocked(value) => {
-                let result = if value {
-                    self.window
-                        .set_cursor_grab(CursorGrabMode::Locked)
-                        .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
-                } else {
-                    self.window.set_cursor_grab(CursorGrabMode::None)
-                };
-                result.map_err(|_| Error::Unsupported)?;
+                set_cursor_grab(self.window.has_focus(), value, |mode| {
+                    self.window.set_cursor_grab(mode)
+                })?;
             }
             WindowCommand::Resize(w, h) => {
                 if w == 0 || h == 0 || w > 16384 || h > 16384 {
@@ -928,6 +942,67 @@ fn run_window(
         Err(error)
     } else {
         Ok(app.report)
+    }
+}
+
+#[cfg(test)]
+mod cursor_grab_tests {
+    use super::*;
+
+    #[test]
+    fn unfocused_capture_never_reaches_the_window_and_unlock_still_works() {
+        let mut calls = Vec::new();
+        for _ in 0..3 {
+            assert_eq!(
+                set_cursor_grab(false, true, |mode| {
+                    calls.push(mode);
+                    Ok::<_, ()>(())
+                }),
+                Err(Error::Denied)
+            );
+        }
+        assert!(calls.is_empty());
+        set_cursor_grab(false, false, |mode| {
+            calls.push(mode);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(calls, [CursorGrabMode::None]);
+    }
+
+    #[test]
+    fn focused_capture_retains_confined_fallback_and_release() {
+        let mut calls = Vec::new();
+        set_cursor_grab(true, true, |mode| {
+            calls.push(mode);
+            if mode == CursorGrabMode::Locked {
+                Err(())
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        set_cursor_grab(false, false, |mode| {
+            calls.push(mode);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(
+            calls,
+            [
+                CursorGrabMode::Locked,
+                CursorGrabMode::Confined,
+                CursorGrabMode::None
+            ]
+        );
+        assert_eq!(
+            set_cursor_grab(true, true, |_| Err(())),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(
+            set_cursor_grab(false, false, |_| Err(())),
+            Err(Error::Unsupported)
+        );
     }
 }
 

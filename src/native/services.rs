@@ -128,7 +128,7 @@ fn source_snapshot(root: &Path, id: &str) -> Result<SourceSnapshot> {
     source_snapshot_with_policy(root, id, true)
 }
 
-pub(super) fn build(root: &Path, id: &str) -> Result<()> {
+pub(super) fn build(root: &Path, id: &str, optimized: bool) -> Result<()> {
     let _lock = crate::build::BuildChange::acquire(root, id)?;
     let (sources, package, _snapshot) = source_snapshot(root, id)?;
     let archive_digest = package.archive_digest()?;
@@ -137,13 +137,17 @@ pub(super) fn build(root: &Path, id: &str) -> Result<()> {
         archive_digest: archive_digest.clone(),
     };
     let path = super::cache_path_for_identity(root, &identity, sources.manifest());
-    let plan = plan(sources.manifest())?;
+    let plan = plan(sources.manifest())?.with_optimized_runtime(optimized);
     let pipelines = if sources.manifest().native_graphics.is_some() {
         prepare_graphics(root, &sources, &package, &crate::settings::load()?)?
     } else {
         None
     };
-    let artifact = preparation::build_in_process(root, &sources, &plan, pipelines)?;
+    let artifact = if optimized {
+        preparation::build_in_process_optimized(root, &sources, &plan, pipelines)?
+    } else {
+        preparation::build_in_process(root, &sources, &plan, pipelines)?
+    };
     ensure!(
         crate::files::hash_archive(&root.join(format!("{id}.gamepkg")))? == archive_digest,
         "installed game changed during the build"
@@ -184,7 +188,7 @@ fn receipt_policy_matches(
         && receipt.game.source_kit == identity.tree_identity
         && receipt.game.sdk == crate::port_host::build_identity()
         && receipt.game.policy == crate::build_policy::REVISION
-        && receipt.plan == plan(manifest)?
+        && receipt.plan == plan(manifest)?.with_optimized_runtime(receipt.plan.optimized_runtime())
         && receipt.bootstrap == Bootstrap::InProcess
         && receipt.game.shaders.len() == shader_preparation.len()
         && receipt.shader_preparation.as_slice() == shader_preparation)
@@ -327,11 +331,9 @@ pub(super) fn play_entry_authenticated(
     };
     let artifact = Artifact::from_verified_cache(manifest.clone(), receipt, bytes)?;
     #[cfg(target_os = "linux")]
-    let assets = if manifest.native_service_entry.is_game_tick() {
-        VerifiedAssets::stage(&mut package, &identity.tree_identity)?
-    } else {
-        None
-    };
+    // Assets belong to every admitted native service game, independently of
+    // its game-owned loop. Staging retains the verified source-kit identity.
+    let assets = VerifiedAssets::stage(&mut package, &identity.tree_identity)?;
     #[cfg(target_os = "linux")]
     let game_data = if let Some(data) = &manifest.game_data {
         let path = crate::game_data::load(root, &manifest)?

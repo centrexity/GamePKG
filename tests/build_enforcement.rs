@@ -109,17 +109,17 @@ fn signed_legacy_package_and_valid_cached_executable_cannot_reach_build_play_or_
         "{error:#}"
     );
     let error = gamepkg::build::compile(&library, &manifest.id).unwrap_err();
-    assert!(error.to_string().contains("requires migration"));
+    assert!(error.to_string().contains("retired in 0.4.0"));
     assert!(gamepkg::runtime::Game::load(&library, &manifest.id)
         .err()
         .unwrap()
         .to_string()
-        .contains("requires migration"));
+        .contains("retired in 0.4.0"));
     assert!(
         gamepkg::web_export::export(&library, &manifest.id, &temp.path().join("web"))
             .unwrap_err()
             .to_string()
-            .contains("requires migration")
+            .contains("retired in 0.4.0")
     );
     assert!(!temp.path().join("web").exists());
     let request = temp.path().join("request.gamepkgstore");

@@ -68,6 +68,8 @@ impl Game {
         manifest: &Manifest,
         settings: &crate::settings::Settings,
     ) -> Result<Self> {
+        crate::build_policy::require(manifest.builtin_engine.as_deref())?;
+        crate::build::require_tick_runtime()?;
         Self::with_package(bytes, manifest, settings, None, None, None)
     }
     fn with_package(
@@ -812,6 +814,7 @@ impl Game {
         rom_paths: &[std::path::PathBuf],
         settings: &crate::settings::Settings,
     ) -> Result<Self> {
+        crate::build::require_tick_runtime()?;
         let _build_read = crate::build::BuildChange::read(root, id)?;
         let verified = crate::registry::installed_verified(root, id)?;
         let mut package = verified.package;
@@ -1784,7 +1787,8 @@ mod persistence_output_tests {
             } else {
                 module
             };
-            let mut game = Game::with_settings(&bytes, &manifest, &settings).unwrap();
+            let mut game =
+                Game::with_package(&bytes, &manifest, &settings, None, None, None).unwrap();
             // Prove the fixture really emits both outputs on a successful tick.
             assert_eq!(game.step(4).unwrap(), 1);
             assert_eq!(game.audio_frame(), [1, -1]);
@@ -1825,7 +1829,8 @@ mod persistence_output_tests {
                 game.frame().commands.is_empty(),
                 "component={component}: rejected tick retained drawing"
             );
-            let mut game = Game::with_settings(&bytes, &manifest, &settings).unwrap();
+            let mut game =
+                Game::with_package(&bytes, &manifest, &settings, None, None, None).unwrap();
             let temporary = tempfile::tempdir().unwrap();
             let save = crate::saves::Save::open_for_game(temporary.path(), &manifest).unwrap();
             game.store.as_mut().unwrap().data_mut().save = Some(save);

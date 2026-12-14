@@ -1,9 +1,9 @@
 name: Exclusive app publication
 on:
   push:
-    paths: ['src/app_updates.rs', 'src/app_updates/**', 'tests/app_update_publication.rs', 'tools/publication-tests/**', '.github/workflows/exclusive-publication.yml']
+    paths: ['src/exclusive.rs', 'src/app_updates.rs', 'src/app_updates/**', 'tests/app_update_publication.rs', 'tools/publication-tests/**', '.github/workflows/exclusive-publication.yml']
   pull_request:
-    paths: ['src/app_updates.rs', 'src/app_updates/**', 'tests/app_update_publication.rs', 'tools/publication-tests/**', '.github/workflows/exclusive-publication.yml']
+    paths: ['src/exclusive.rs', 'src/app_updates.rs', 'src/app_updates/**', 'tests/app_update_publication.rs', 'tools/publication-tests/**', '.github/workflows/exclusive-publication.yml']
 permissions:
   contents: read
 concurrency:

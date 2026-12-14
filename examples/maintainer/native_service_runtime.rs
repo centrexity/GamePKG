@@ -148,7 +148,7 @@ mod platform {
             )?);
         }
         if manifest.uses_service_runtime()
-            && manifest.native_service_entry.is_game_tick()
+            && manifest.native_service_entry.is_game_main()
             && std::path::Path::new("/run/gamepkg-audio").is_file()
         {
             let mut package =
@@ -161,7 +161,7 @@ mod platform {
             grants.recorded_audio = Some(package);
         }
         if manifest.uses_service_runtime()
-            && manifest.native_service_entry.is_game_tick()
+            && manifest.native_service_entry.is_game_main()
             && std::env::var("GAMEPKG_FILE_PICKER").as_deref() == Ok("1")
         {
             grants.picker = Some(std::os::unix::net::UnixStream::from(

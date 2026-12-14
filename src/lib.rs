@@ -63,7 +63,6 @@ pub mod hostapi;
 pub mod updates;
 
 #[cfg(all(target_os = "linux", feature = "gui"))]
-mod c_toolchain;
 mod compiler;
 
 pub mod creator;

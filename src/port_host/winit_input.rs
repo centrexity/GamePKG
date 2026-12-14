@@ -67,6 +67,7 @@ impl Provider {
             if !focused {
                 self.contacts.clear();
                 self.modifiers = ModifiersState::empty();
+                return Some(WindowCommand::CursorLocked(false));
             }
             return None;
         }
@@ -245,6 +246,28 @@ mod tests {
             force: None,
             id,
         })
+    }
+    #[test]
+    fn focus_loss_releases_cursor_and_focus_gain_does_not_recapture() {
+        let mut provider = Provider::default();
+        let mut input = Service::new();
+        // The focus event is authoritative even when the previous observation
+        // still says focused, as can happen during Alt-Tab event delivery.
+        assert!(matches!(
+            provider.window(&mut input, &WindowEvent::Focused(false), state()),
+            Some(WindowCommand::CursorLocked(false))
+        ));
+        let unfocused = WindowState {
+            focused: false,
+            ..state()
+        };
+        assert!(provider
+            .window(&mut input, &WindowEvent::Focused(true), unfocused)
+            .is_none());
+        assert!(matches!(
+            provider.window(&mut input, &WindowEvent::Focused(false), unfocused),
+            Some(WindowCommand::CursorLocked(false))
+        ));
     }
     #[test]
     fn native_touch_ids_cancellation_bounds_and_focus_release_are_preserved() {

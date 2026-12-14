@@ -195,6 +195,7 @@ fn request(stream: &mut TcpStream, root: &Path, host: &str, token: &str) -> Resu
     }
 }
 pub fn serve(root: &Path, port: u16) -> Result<()> {
+    crate::build::require_tick_runtime()?;
     fs::create_dir_all(root)?;
     snapshot(root)?;
     let listener = TcpListener::bind(("127.0.0.1", port))?;

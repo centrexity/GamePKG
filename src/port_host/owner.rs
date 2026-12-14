@@ -264,7 +264,7 @@ impl VerifiedAssets {
             .collect();
         let manifest = crate::manifest::Manifest::parse(&package.read("manifest.toml")?)?;
         let recorded_audio = manifest.uses_service_runtime()
-            && manifest.native_service_entry.is_game_tick()
+            && manifest.native_service_entry.is_game_main()
             && (manifest.limits.effects_memory_bytes.is_some()
                 || manifest.limits.music_memory_bytes.is_some());
         if entries.is_empty() && !recorded_audio {
@@ -344,7 +344,7 @@ pub(super) fn session<B: Backend>(
         "this game requires user-selected ROM data"
     );
     let mut host = Session::new(manifest.permissions.clone(), backend);
-    if manifest.uses_service_runtime() && manifest.native_service_entry.is_game_tick() {
+    if manifest.uses_service_runtime() && manifest.native_service_entry.is_game_main() {
         host.tick = Some(super::tick_services::Services::new(manifest)?);
     }
     if let Some(bytes) = grants.volatile_cache_bytes {
@@ -438,6 +438,90 @@ impl<B: Backend> Drop for Owner<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "gui", target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn game_main_stages_authenticated_assets_and_recorded_audio() {
+        let root = tempfile::tempdir().unwrap();
+        let recipe = root.path().join("recipe");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal");
+        for name in [
+            "CREDITS.md",
+            "LICENSE",
+            "NOTICE",
+            "thumbnail.png",
+            "source/Cargo.toml",
+            "source/Cargo.lock",
+            "shaders/main.slang",
+            "assets/hello.txt",
+        ] {
+            let destination = recipe.join(name);
+            std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            std::fs::copy(fixture.join(name), destination).unwrap();
+        }
+        std::fs::create_dir_all(recipe.join("source/src")).unwrap();
+        std::fs::write(recipe.join("source/src/lib.rs"), "pub fn game_main() {} ").unwrap();
+        let mut manifest = crate::manifest::Manifest::parse(include_bytes!(
+            "../../examples/minimal/manifest.toml"
+        ))
+        .unwrap();
+        manifest.native_services = true;
+        manifest.permissions.audio = true;
+        manifest.limits.effects_memory_bytes = Some(3 * 1048576);
+        manifest.limits.music_memory_bytes = Some(7 * 1048576);
+        manifest.limits.hard_memory_bytes = 512 * 1048576;
+        std::fs::write(
+            recipe.join("manifest.toml"),
+            toml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let archive = root.path().join("fixture.gamepkg");
+        crate::pack::pack(&recipe, &archive, &[97; 32]).unwrap();
+        let mut package = crate::archive::Package::open(&archive).unwrap();
+        assert!(VerifiedAssets::stage(&mut package, &"00".repeat(32)).is_err());
+        crate::verify::verify_embedded(&mut package).unwrap();
+        let identity = hex::encode(package.verified_identity().unwrap());
+        assert!(VerifiedAssets::stage(&mut package, &"00".repeat(32)).is_err());
+        let assets = VerifiedAssets::stage(&mut package, &identity)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            std::fs::read(
+                assets
+                    .verified_directory(&identity)
+                    .unwrap()
+                    .join("hello.txt")
+            )
+            .unwrap(),
+            std::fs::read(fixture.join("assets/hello.txt")).unwrap()
+        );
+        assert!(assets.verified_directory(&"00".repeat(32)).is_err());
+        assert_eq!(
+            std::fs::read(assets.recorded_audio().unwrap()).unwrap(),
+            std::fs::read(&archive).unwrap()
+        );
+        let host = session(&manifest, TestBackend, Grants::default()).unwrap();
+        assert!(
+            host.tick.is_some(),
+            "game_main needs the permission-checked frame services"
+        );
+    }
+
+    struct TestBackend;
+    impl Backend for TestBackend {
+        fn window(&mut self, _: super::super::WindowCommand) -> super::super::Result<()> {
+            Ok(())
+        }
+        fn present(&mut self, _: super::super::Frame) -> super::super::Result<()> {
+            Ok(())
+        }
+        fn audio(&mut self, _: &[i16], _: u32) -> super::super::Result<()> {
+            Ok(())
+        }
+        fn rumble(&mut self, _: u64, _: u16, _: u16, _: u32) -> super::super::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn hard_save_quota_cannot_be_raised_by_the_bootstrap() {

@@ -18,6 +18,7 @@ CLI = Path(os.environ.get("GAMEPKG_TEST_BINARY_DIR", PROJECT / "target/release")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--optimized", action="store_true")
     parser.add_argument("--indexed", action="store_true")
     parser.add_argument("--textured", action="store_true")
     parser.add_argument("--textured-v2", action="store_true")
@@ -69,7 +70,7 @@ def main():
             config.write_text(f'automatic_update_checks=false\nshader_backend="{backend}"\n')
             if previous is not None:
                 assert "no valid playable entry point" in run("integrity-check", game_id, good=False)
-            run("build", game_id, "--target", "native")
+            run("build", game_id, "--target", "native", *(["--optimized"] if args.optimized else []))
             binaries = list(cache.glob("native-v1-*/compatibility-game"))
             assert len(binaries) == 1 and not list(cache.rglob("*.wasm")), cache
             binary = binaries[0]
@@ -79,6 +80,9 @@ def main():
             assert receipt["format"] == 4
             assert receipt["bootstrap"] == "InProcess"
             assert "lto=off" in receipt["link_arguments"]
+            if args.optimized:
+                assert "codegen-units=1" in receipt["link_arguments"]
+            assert receipt["plan"]["optimized_runtime"] == args.optimized
             assert "link-arg=-no-pie" in receipt["link_arguments"]
             assert receipt["strip_arguments"] == ["--strip-all"]
             assert receipt["binary"] == hashlib.sha256(contents).hexdigest()

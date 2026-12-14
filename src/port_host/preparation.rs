@@ -20,13 +20,13 @@ use std::{
 ))]
 #[path = "preparation_local.rs"]
 mod local;
+#[cfg(all(feature = "gui", windows))]
+pub use local::build_windows_in_process;
 #[cfg(all(
     feature = "gui",
     any(windows, all(target_os = "linux", target_arch = "x86_64"))
 ))]
-pub use local::build_in_process;
-#[cfg(all(feature = "gui", windows))]
-pub use local::build_windows_in_process;
+pub use local::{build_in_process, build_in_process_optimized};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Target {
@@ -153,6 +153,7 @@ pub struct Plan {
     tasks: Vec<String>,
     layout: LocalLayout,
     optimize: bool,
+    optimized_runtime: bool,
     codegen_units: u32,
     compiler_memory_bytes: u64,
 }
@@ -164,6 +165,8 @@ struct RawPlan {
     tasks: Vec<String>,
     layout: LocalLayout,
     optimize: bool,
+    #[serde(default)]
+    optimized_runtime: bool,
     #[serde(default = "one_codegen_unit")]
     codegen_units: u32,
     #[serde(default = "compiler_memory_default")]
@@ -183,6 +186,7 @@ impl TryFrom<RawPlan> for Plan {
     type Error = anyhow::Error;
     fn try_from(raw: RawPlan) -> Result<Self> {
         Self::new(raw.target, &raw.entry, raw.tasks, raw.layout, raw.optimize)?
+            .with_optimized_runtime(raw.optimized_runtime)
             .with_codegen_units(raw.codegen_units)?
             .with_compiler_memory_bytes(raw.compiler_memory_bytes)
     }
@@ -223,9 +227,17 @@ impl Plan {
             tasks,
             layout,
             optimize,
+            optimized_runtime: false,
             codegen_units: DEFAULT_CODEGEN_UNITS,
             compiler_memory_bytes: compiler_memory_default(),
         })
+    }
+    pub fn with_optimized_runtime(mut self, enabled: bool) -> Self {
+        self.optimized_runtime = enabled;
+        self
+    }
+    pub fn optimized_runtime(&self) -> bool {
+        self.optimized_runtime
     }
     /// Reviewed host choice, never a game Cargo flag or profile exemption.
     /// Each LLVM unit is separately optimized with LTO/bitcode disabled and
@@ -328,13 +340,22 @@ pub(crate) fn optimized_arguments(plan: &Plan) -> Result<Vec<OsString>> {
 
 /// Arguments for the trusted bootstrap's final link. The guest receipt keeps
 /// the pass-1 arguments; these are recorded separately and rechecked on launch.
-/// The final link deliberately keeps LTO off: the optimized guest object imports
+/// Standard builds keep final-link LTO off: the optimized guest object imports
 /// a closed runtime vocabulary from the trusted host, and final-link LTO would
 /// internalize those definitions away. Pass 2 consumes bitcode during its own
 /// compilation, and the linked-binary audit rejects any bitcode that survived.
+/// Optimized native-service builds use one host codegen unit. Host LTO stays
+/// off because Rust internalizes compiler-runtime imports from audited objects.
 /// A pinned `llvm-strip --strip-all` runs only after the import audit.
 pub(crate) fn link_arguments(plan: &Plan) -> Result<Vec<OsString>> {
     let mut arguments = plan.arguments();
+    if plan.optimized_runtime {
+        for argument in &mut arguments {
+            if argument.to_string_lossy().starts_with("codegen-units=") {
+                *argument = "codegen-units=1".into();
+            }
+        }
+    }
     // Keep the dynamic symbol table until linked_binary() has checked every
     // import. Final symbol and debug stripping is a separate pinned step.
     arguments.extend(["-C".into(), "strip=debuginfo".into()]);
@@ -375,8 +396,8 @@ fn verify_lto_policy(arguments: &[String], optimized: &[String]) -> Result<()> {
 }
 
 /// The final link must preserve the guest/runtime ABI used by the object audit.
-/// Fat LTO belongs to the optimized guest compilation; moving it to the final
-/// link would internalize the closed runtime vocabulary the guest imports.
+/// Game fat LTO finishes before the audited object boundary. Host LTO stays
+/// off to preserve the closed Rust compiler ABI imported by those objects.
 fn verify_link_policy(link: &[String], optimized: &[String], target: Target) -> Result<()> {
     ensure!(
         compiler_setting(link, "lto") == Some("off")
@@ -1778,6 +1799,32 @@ mod compiler_output_tests {
 #[cfg(test)]
 mod receipt_tests {
     use super::*;
+
+    #[test]
+    fn optimized_runtime_receipt_binds_the_full_optimization_policy() {
+        let base = Plan::new(
+            Target::Linux64,
+            "game_main",
+            vec![],
+            LocalLayout::None,
+            true,
+        )
+        .unwrap();
+        let optimized = base.clone().with_optimized_runtime(true);
+        assert_ne!(base.identity(), optimized.identity());
+        let good = receipt(&optimized);
+        artifact(good.clone()).executable().unwrap();
+        let mut changed = good.clone();
+        changed.plan = base;
+        assert!(artifact(changed).executable().is_err());
+        let mut changed = good;
+        for arg in &mut changed.link_arguments {
+            if arg == "lto=off" {
+                *arg = "lto=fat".into();
+            }
+        }
+        assert!(artifact(changed).executable().is_err());
+    }
 
     fn executable_bytes() -> Vec<u8> {
         let mut bytes = vec![0; 128];

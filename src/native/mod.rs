@@ -251,6 +251,14 @@ pub(crate) fn require_compatibility(manifest: &crate::manifest::Manifest) -> Res
     Ok(())
 }
 pub fn compile(root: &Path, id: &str) -> Result<()> {
+    compile_with_optimization(root, id, false)
+}
+/// Build the audited port and fully optimized shared runtime.
+pub fn compile_optimized(root: &Path, id: &str) -> Result<()> {
+    compile_with_optimization(root, id, true)
+}
+fn compile_with_optimization(root: &Path, id: &str, optimized: bool) -> Result<()> {
+    let _ = optimized;
     let manifest = crate::registry::installed_manifest(root, id)?;
     require_compatibility(&manifest)?;
     #[cfg(all(
@@ -260,7 +268,7 @@ pub fn compile(root: &Path, id: &str) -> Result<()> {
             all(target_os = "linux", target_arch = "x86_64")
         )
     ))]
-    return services::build(root, id);
+    return services::build(root, id, optimized);
     #[cfg(not(all(
         feature = "gui",
         any(

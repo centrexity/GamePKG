@@ -7,7 +7,7 @@ mod helper;
 fn unavailable_compiler_exchange_rejects_before_creating_output() {
     let root = tempfile::tempdir().unwrap();
     let error = gamepkg::build::compile(root.path(), "com.gamepkg.not-installed").unwrap_err();
-    assert!(error.to_string().contains("package is not installed"));
+    assert!(error.to_string().contains("retired in 0.4.0"));
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     let error = gamepkg::native::compile(root.path(), "com.gamepkg.not-installed").unwrap_err();
     assert!(error.to_string().contains("package is not installed"));

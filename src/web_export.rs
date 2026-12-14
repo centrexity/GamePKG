@@ -229,6 +229,7 @@ fn compressed_effect_wav(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
 }
 
 pub fn export(root: &Path, id: &str, output: &Path) -> Result<()> {
+    crate::build::require_tick_runtime()?;
     let _guard = crate::registry::LibraryChange::acquire(root)?;
     let mut package = crate::archive::Package::open(&root.join(format!("{id}.gamepkg")))?;
     let manifest = crate::verify::verify_embedded(&mut package)?;

@@ -21,17 +21,29 @@ The audited 2D compatibility entry, selected with `native_service_entry =
 "game_tick"` and a `game_tick(u32, u64) -> u64` export, is retired. Packages
 that still declare it remain readable and inspectable so players see a clear
 migration error, but native Build and Play reject them. Native games export
-`game_main` and own their main loop through the shared service contract. The
-Wasm guest ABI keeps its `game_tick` entry; this retirement covers only the
-native service entry.
+`game_main` and own their main loop through the shared service contract. GamePKG 0.4.0 also retires Wasm tick Build, Play and web export.
+Older signed packages remain inspectable for migration.
 
-The adapter uses a 640 × 480 logical canvas scaled to fit the game window.
+The retired adapter used a 640 × 480 logical canvas scaled to fit the game window.
 It reads logical keyboard and controller input and uses the monotonic clock
 for frame pacing. Tick saves use a private capability and atomic replacement.
 The optional asset grant contains copies of the signed package's own assets.
 The launcher matches their source-kit identity to the executable receipt and
 mounts that snapshot read-only. PNG decoding stays in GamePKG and returns an
 opaque image handle.
+
+## Signed assets and frame services in `game_main`
+
+Retiring the `game_tick` entry does not retire the permission-checked frame,
+image, window, recorded-audio, achievement or selected-file services. Checked
+`game_main` sources can translate their own game loop to these operations.
+On Linux the launcher stages package assets for every admitted service game,
+checks their source-kit identity and mounts them read-only. Recorded audio
+additionally requires the signed effects/music memory shares, an authenticated
+copy of the same archive and the bundled host decoder. File pickers retain the
+signed file policy, visible-window requirement and fresh player gesture checks.
+The entry migration does not bypass source admission, object auditing, signed
+memory limits, scoped saves, receipts or process/worker confinement.
 
 ## User-selected game-data directories
 
@@ -1226,8 +1238,9 @@ opt-level 3 and the native CPU only for a matching host/target. The receipt
 records both argument lists and every launch rechecks that pass 2 still requests
 fat LTO with one codegen unit. The optimized compilation consumes its bitcode;
 the final link audit rejects any bitcode section that survives. The final link
-keeps LTO off because the guest object imports a closed runtime vocabulary that
-final-link LTO would internalize away. Imports are audited while the symbol
+keeps host LTO off to preserve the closed Rust compiler-runtime vocabulary
+imported by the audited game object. Optimized builds use one host codegen unit
+and dead-section elimination; game bitcode never crosses that audit boundary. Imports are audited while the symbol
 table is present; a pinned `llvm-strip --strip-all` then removes all symbols and
 debug info and the final bytes are checked again. Non-Windows targets link as a
 fixed ET_EXEC image with `-no-pie` instead of ASLR. Bounds traps and
@@ -3491,3 +3504,22 @@ authenticates the receipt and checks its source attestation, scanner policy,
 SDK, source kit, target and executable identities before Play; it does not
 repeat source admission. The game worker releases inherited descriptors and
 installs its syscall restrictions before entering game code.
+
+## Optimized native builds (0.4.0)
+
+**Build optimized** (CLI: `gamepkg build ID --optimized`) rebuilds the signed
+port from checked source, then builds the complete shared runtime and its Cargo
+dependencies with optimization level 3, one codegen unit and incremental
+compilation disabled. Cargo dependencies remain host-owned; game packages still
+cannot introduce dependencies. LLVM and linker dead-code elimination remove
+unreferenced code. Required service dispatch paths remain live.
+
+Game code receives its own fat-LTO pass and object audit before linking. Host
+LTO stays off: an actual full-runtime fat-LTO link discards the closed allocation
+and bounds-check symbols imported by the audited game object. Preserving only
+the GamePKG service entry symbols does not fix that Rust compiler ABI boundary.
+No package code or bitcode bypasses the audit to enable whole-executable LTO.
+The executable receipt binds the optimized-runtime policy and toolchain identity.
+The optimized executable replaces the ordinary cached build and uses the same
+verified Play action. Rebuild selects the ordinary runtime profile. This mode
+can take substantially longer and use more compiler memory.

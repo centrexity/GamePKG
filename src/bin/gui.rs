@@ -17,7 +17,7 @@ struct Args {
     launch: gamepkg::launch_options::LaunchArgs,
     #[command(flatten)]
     split: gamepkg::launch_options::SplitArgs,
-    #[arg(long, requires="play", value_parser=["native","wasm"])]
+    #[arg(long, requires="play", value_parser=["native"])]
     target: Option<String>,
     #[arg(long,value_parser=["vulkan","opengl"],help="Choose the desktop renderer explicitly")]
     renderer: Option<String>,
@@ -94,13 +94,6 @@ fn main() -> eframe::Result {
     if let Some(id) = &args.play {
         let launch = || -> anyhow::Result<bool> {
             args.split.validate()?;
-            if args.target.as_deref() == Some("wasm") {
-                anyhow::ensure!(
-                    args.launch.is_empty() && args.split.split.is_none(),
-                    "Graphics and split-screen launch flags require native Play"
-                );
-                return Ok(false);
-            }
             let root = gamepkg::registry::default_root()?;
             gamepkg::native::play_services(&root, id, &[], &settings, args.launch, args.split)?;
             Ok(true)

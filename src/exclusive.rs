@@ -65,25 +65,3 @@ fn move_tree(source: &Path, target: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn exclusive_move_publishes_once_and_never_replaces() {
-        let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("staged");
-        std::fs::create_dir(&source).unwrap();
-        std::fs::create_dir(source.join("nested")).unwrap();
-        std::fs::write(source.join("nested/file"), b"new").unwrap();
-        let target = root.path().join("published");
-        super::move_exclusive(&source, &target).unwrap();
-        assert!(!source.exists());
-        assert_eq!(std::fs::read(target.join("nested/file")).unwrap(), b"new");
-        let second = root.path().join("staged2");
-        std::fs::create_dir(&second).unwrap();
-        std::fs::write(second.join("file"), b"other").unwrap();
-        assert!(super::move_exclusive(&second, &target).is_err());
-        assert_eq!(std::fs::read(target.join("nested/file")).unwrap(), b"new");
-    }
-}

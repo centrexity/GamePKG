@@ -427,7 +427,7 @@ impl Process {
                 .arg("/run/gamepkg-previous-save");
         }
         let file_picker = manifest.uses_service_runtime()
-            && manifest.native_service_entry.is_game_tick()
+            && manifest.native_service_entry.is_game_main()
             && options.visible
             && !manifest.permissions.files.is_empty();
         let (game_input, parent_picker) = if file_picker {

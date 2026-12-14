@@ -62,17 +62,6 @@ enum Command {
         #[arg(long)]
         build_low_priority: Option<u8>,
     },
-    /// Export a built game as a self-contained browser player.
-    WebExport {
-        id: String,
-        #[arg(short, long)]
-        output: PathBuf,
-    },
-    /// Open the local GamePKG browser library.
-    WebLibrary {
-        #[arg(long, default_value_t = 39173)]
-        port: u16,
-    },
     /// Verify installed signed contents, shared assets and compiled game checksums.
     IntegrityCheck { id: String },
     /// Rebuild compiled files from verified source; never alter signatures or player data.
@@ -120,7 +109,7 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
     },
-    /// Play an installed native game, or use --frames to run a Wasm build headlessly.
+    /// Play an installed native game in its own window.
     Run {
         id: String,
         #[command(flatten)]
@@ -128,13 +117,11 @@ enum Command {
         #[command(flatten)]
         split: gamepkg::launch_options::SplitArgs,
         /// Explicit runtime choice; otherwise use the installed native build.
-        #[arg(long,value_parser=["native","wasm"])]
+        #[arg(long,value_parser=["native"])]
         target: Option<String>,
         /// Remember an original installation folder for this signed game.
         #[arg(long)]
         game_data: Option<PathBuf>,
-        #[arg(long)]
-        frames: Option<u32>,
         /// Read-only ROM file; repeat in manifest order for games requiring multiple files.
         #[arg(long)]
         rom: Vec<PathBuf>,
@@ -150,8 +137,11 @@ enum Command {
     /// Compile an installed game for this computer (other targets are explicit).
     Build {
         id: String,
-        #[arg(long, value_parser = ["native", "wasm"], default_value="native")]
+        #[arg(long, value_parser = ["native"], default_value="native")]
         target: String,
+        /// Rebuild the port and shared runtime with full optimization and port fat LTO.
+        #[arg(long, conflicts_with = "output")]
+        optimized: bool,
         /// Build a source directory into a signed package after isolated compilation succeeds.
         #[arg(short, long, requires = "key")]
         output: Option<PathBuf>,
@@ -246,13 +236,6 @@ fn main() -> Result<()> {
                 build_jobs,
                 build_low_priority,
             )?;
-        }
-        Command::WebExport { id, output } => {
-            gamepkg::web_export::export(&gamepkg::registry::default_root()?, &id, &output)?;
-            println!("Web player exported to {}", output.display());
-        }
-        Command::WebLibrary { port } => {
-            gamepkg::web_library::serve(&gamepkg::registry::default_root()?, port)?
         }
         Command::IntegrityCheck { id } => println!(
             "{}",
@@ -405,7 +388,6 @@ fn main() -> Result<()> {
             launch,
             split,
             target,
-            frames,
             rom,
             game_data,
         } => {
@@ -415,133 +397,20 @@ fn main() -> Result<()> {
                 gamepkg::game_data::remember_for_game(&root, &id, &path)?;
             }
             let root = gamepkg::registry::default_root()?;
-            let play_wasm =
-                target.as_deref() == Some("wasm") || (target.is_none() && frames.is_some());
-            if !play_wasm {
-                anyhow::ensure!(
-                    frames.is_none(),
-                    "Native compatibility games run in their own window"
-                );
-                return gamepkg::native::play_services(
-                    &root,
-                    &id,
-                    &rom,
-                    &gamepkg::settings::load()?,
-                    launch,
-                    split,
-                );
-            }
             anyhow::ensure!(
-                launch.is_empty() && split.split.is_none(),
-                "Graphics and split-screen launch flags require native Play"
+                target.as_deref().is_none_or(|value| value == "native"),
+                "Only native ports are supported"
             );
-            let mut game = gamepkg::runtime::Game::load_target(&root, &id, &rom)?;
-            if let Some(count) = frames {
-                if count > 10000 {
-                    anyhow::bail!("headless runs are limited to 10000 frames");
-                }
-                for _ in 0..count {
-                    game.step(0)?;
-                    if game.exited() {
-                        break;
-                    }
-                }
-                if game.custom_renderer {
-                    println!(
-                        "Ran {count} frames; draw commands: {}",
-                        game.frame().commands.len()
-                    );
-                } else {
-                    println!("Ran {count} frames; score: {}", game.score());
-                }
-                if game.audio_allowed {
-                    println!(
-                        "Audio samples: {}; peak: {}",
-                        game.audio_frame().len(),
-                        game.audio_frame()
-                            .iter()
-                            .map(|&s| (s as i32).abs())
-                            .max()
-                            .unwrap_or(0)
-                    );
-                }
-            } else {
-                if game.custom_renderer {
-                    anyhow::bail!("this game draws graphics; open it in gamepkg-gui --play {id}, or use --frames for a headless run");
-                }
-                #[cfg(feature = "audio")]
-                let audio = {
-                    let settings = gamepkg::settings::load()?;
-                    if game.audio_allowed && !settings.mute_audio && settings.audio_volume > 0 {
-                        match gamepkg::audio::Player::new(settings.audio_volume) {
-                            Ok(player) => Some(player),
-                            Err(error) => {
-                                eprintln!("Sound unavailable: {error:#}");
-                                None
-                            }
-                        }
-                    } else {
-                        None
-                    }
-                };
-                use std::io::{self, Write};
-                game.step(0)?;
-                #[cfg(feature = "audio")]
-                if let Some(audio) = &audio {
-                    for chunk in game
-                        .audio_frame()
-                        .chunks(1600 * game.audio_channels() as usize)
-                    {
-                        audio.submit_channels(chunk, game.audio_channels());
-                    }
-                }
-                loop {
-                    let (x, y) = game.player();
-                    let (tx, ty) = game.target();
-                    println!("\n{} — Score {}", game.id, game.score());
-                    for row in 0..16 {
-                        for col in 0..16 {
-                            print!(
-                                "{}",
-                                if (col, row) == (x, y) {
-                                    '@'
-                                } else if (col, row) == (tx, ty) {
-                                    '*'
-                                } else {
-                                    '.'
-                                }
-                            );
-                        }
-                        println!();
-                    }
-                    print!("W/A/S/D then Enter to move, Q to quit: ");
-                    io::stdout().flush()?;
-                    let mut line = String::new();
-                    if io::stdin().read_line(&mut line)? == 0 {
-                        break;
-                    }
-                    let input = match line.trim().to_ascii_lowercase().as_str() {
-                        "a" => 1,
-                        "d" => 2,
-                        "w" => 4,
-                        "s" => 8,
-                        "q" => break,
-                        _ => 0,
-                    };
-                    game.step(input)?;
-                    #[cfg(feature = "audio")]
-                    if let Some(audio) = &audio {
-                        for chunk in game
-                            .audio_frame()
-                            .chunks(1600 * game.audio_channels() as usize)
-                        {
-                            audio.submit_channels(chunk, game.audio_channels());
-                        }
-                    }
-                }
-            }
-            game.finish()?;
+            gamepkg::native::play_services(
+                &root,
+                &id,
+                &rom,
+                &gamepkg::settings::load()?,
+                launch,
+                split,
+            )?;
         }
+
         Command::ImportList { source } => {
             let count = gamepkg::catalog::sources::import_source(
                 &gamepkg::registry::default_root()?,
@@ -560,6 +429,7 @@ fn main() -> Result<()> {
             output,
             key,
             target,
+            optimized,
         } => {
             if let (Some(output), Some(key)) = (output, key) {
                 gamepkg::build::package_target(
@@ -571,7 +441,14 @@ fn main() -> Result<()> {
                 println!("Built and verified source package: {}", output.display());
             } else {
                 if target == "native" {
-                    gamepkg::native::compile(&gamepkg::registry::default_root()?, &id)?;
+                    if optimized {
+                        gamepkg::native::compile_optimized(
+                            &gamepkg::registry::default_root()?,
+                            &id,
+                        )?;
+                    } else {
+                        gamepkg::native::compile(&gamepkg::registry::default_root()?, &id)?;
+                    }
                 } else {
                     gamepkg::build::compile(&gamepkg::registry::default_root()?, &id)?;
                 }
@@ -761,4 +638,33 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn optimized_build_is_native_only() {
+        let parsed =
+            Cli::try_parse_from(["gamepkg", "build", "com.example.port", "--optimized"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Build {
+                optimized: true,
+                ..
+            }
+        ));
+        assert!(
+            Cli::try_parse_from(["gamepkg", "build", "com.example.port", "--target", "wasm"])
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["gamepkg", "run", "com.example.port", "--target", "wasm"])
+                .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["gamepkg", "run", "com.example.port", "--frames", "1"]).is_err()
+        );
+    }
 }

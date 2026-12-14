@@ -114,6 +114,11 @@ impl App {
         }
     }
     fn launch_selected(&mut self, id: String, native: bool, split: Option<u8>) {
+        if !native {
+            self.status =
+                "Tick/Wasm play was retired in 0.4.0; migrate to native game_main services".into();
+            return;
+        }
         let network = self
             .installed
             .iter()
@@ -277,12 +282,6 @@ impl App {
                         .as_ref()
                         .is_none_or(|settings| settings.memory_ceiling_mib < required)
                 });
-                let wasm_ready = crate::build_policy::supported(m.builtin_engine.as_deref()) && self.wasm_built.contains(&id)
-                    && (!m.requires_rom || self.rom_paths.get(&id).is_some_and(|paths| crate::rom_selections::ready_for(&m, paths)))
-                    && (m.game_data.is_none() || (
-                        self.applied_settings.as_ref().is_some_and(|settings| settings.memory_ceiling_mib >= 2048)
-                        && self.data_paths.get(&id).is_some_and(|path| crate::game_data::validate(std::path::Path::new(path)).is_ok())
-                    ));
                 ui.label(if !crate::build_policy::supported(m.builtin_engine.as_deref()) {"Port requires migration to GamePKG services"} else if ready{"Ready to play"}else if built{"Native build verified — setup required"}else{"Native build: Not built or no longer valid"});
                 if let Some(usage)=self.usage.get(&id){ui.label(format!("Storage: {}",usage.space().label())).on_hover_text(usage.space().details());}
                 if crate::native::build_supported(&m) {
@@ -301,12 +300,17 @@ impl App {
                 ui.horizontal_wrapped(|ui|{
                     if ui.add_enabled(!reviewing&&ready&&!split_blocked&&self.result.is_none(),super::theme::primary(if self.split_count.is_some(){"Play split"}else{"Play"})).clicked(){let split=self.split_count;self.launch_selected(id.clone(),true,split);}
                     if ui.add_enabled(crate::native::build_supported(&m)&&!reviewing&&self.result.is_none(),egui::Button::new(if built{"Rebuild"}else{"Build"}).min_size(egui::vec2(100.0,36.0))).clicked(){let id=id.clone();self.begin_work(move||{crate::native::compile(&crate::registry::default_root()?,&id)?;Ok(Work::NativeBuilt(id))});}
+                    if ui.add_enabled(crate::native::build_supported(&m) && !reviewing && self.result.is_none(), egui::Button::new("Build optimized")).on_hover_text("Rebuild the port and shared runtime with full optimization and port fat LTO. This can take longer and use more memory.").clicked() {
+                        let id = id.clone();
+                        self.begin_work(move || {
+                            crate::native::compile_optimized(&crate::registry::default_root()?, &id)?;
+                            Ok(Work::NativeBuilt(id))
+                        });
+                    }
                     if ui.add_enabled(!reviewing&&self.result.is_none()&&m.update_url.is_some(),egui::Button::new("Check for updates")).clicked(){let id=id.clone();self.begin_work(move||match crate::registry::check_update(&crate::registry::default_root()?,&id)?{Some((m,file))=>Ok(Work::Update(m,file)),None=>Ok(Work::Message("This game is up to date.".into()))});}
-                    if ui.add_enabled(!m.uses_service_runtime() && crate::build_policy::supported(m.builtin_engine.as_deref()) && !reviewing&&self.result.is_none(),egui::Button::new("Build Wasm")).clicked(){let id=id.clone();self.begin_work(move||{crate::build::compile(&crate::registry::default_root()?,&id)?;Ok(Work::Message("Wasm build complete. Native build kept separately.".into()))});}
-                    if ui.add_enabled(!reviewing&&wasm_ready&&self.result.is_none(),egui::Button::new("Play Wasm")).clicked(){self.launch_selected(id.clone(),false,None);}
                     ui.add_enabled_ui(!reviewing && self.result.is_none() && cfg!(any(target_os="linux", target_os="windows")), |ui| {
                         ui.menu_button("Add to Steam", |ui| {
-                            let target = if ready { Some("native") } else if wasm_ready { Some("wasm") } else { None };
+                            let target = if ready { Some("native") } else { None };
                             let Some(target) = target else {
                                 ui.label("Build the game and choose its required files first.");
                                 return;
@@ -348,7 +352,6 @@ impl App {
                     if ui.add_enabled(!reviewing&&self.result.is_none(),egui::Button::new("Fix / rebuild")).clicked(){let id=id.clone();self.begin_work(move||Ok(Work::Message(crate::integrity::fix_target(&crate::registry::default_root()?,&id,None)?)));ui.close_menu();}
                         if !m.shared_assets.is_empty(){ui.label("Original .gamepkgstore path");ui.text_edit_singleline(&mut self.source);}
                         if !m.shared_assets.is_empty()&&ui.add_enabled(!reviewing&&self.result.is_none(),egui::Button::new("Repair assets from store")).clicked(){let id=id.clone();let source=self.source.clone();self.begin_work(move||Ok(Work::Message(crate::integrity::fix_target(&crate::registry::default_root()?,&id,Some(std::path::Path::new(source.trim())))?)));ui.close_menu();}
-                        if ui.add_enabled(!reviewing&&self.wasm_built.contains(&id)&&self.result.is_none(),egui::Button::new("Export for web")).clicked(){let id=id.clone();self.begin_work(move||{let root=crate::registry::default_root()?;let suffix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();let output=root.join("web-exports").join(format!("{id}-{suffix}"));crate::web_export::export(&root,&id,&output)?;Ok(Work::Message(format!("Web player exported to {}",output.display())))});ui.close_menu();}
                     });
                 });
                 if reviewing { ui.label("Finish or cancel the package review before playing."); }
@@ -505,9 +508,6 @@ impl App {
             .is_none_or(|s| s.memory_ceiling_mib < 2048)
         {
             ui.label("This engine needs a memory ceiling of at least 2048 MiB. Adjust it in Settings before playing.");
-        }
-        if !external {
-            ui.label("A 500 ms tick deadline is recommended for first-use software shader compilation. Adjust it in Settings.");
         }
         ui.add_space(12.0);
     }

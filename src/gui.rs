@@ -115,7 +115,6 @@ pub struct App {
     icons: HashMap<String, egui::TextureHandle>,
     package_notices: HashMap<String, String>,
     built: HashSet<String>,
-    wasm_built: HashSet<String>,
     history: HashMap<String, crate::progress::Record>,
     usage: HashMap<String, crate::storage::Usage>,
     library_space: Option<crate::storage::Space>,
@@ -351,7 +350,6 @@ impl App {
         self.icons.clear();
         self.package_notices.clear();
         self.built.clear();
-        self.wasm_built.clear();
         self.rom_paths.clear();
         self.data_paths.clear();
         self.history.clear();
@@ -393,9 +391,6 @@ impl App {
                 }
             }
             if let Some(identity) = verified.get(&m.id) {
-                if crate::build::is_built_verified(&root, m, identity).unwrap_or(false) {
-                    self.wasm_built.insert(m.id.clone());
-                }
                 if crate::native::is_built_verified(&root, m, identity).unwrap_or(false) {
                     self.built.insert(m.id.clone());
                 }
@@ -455,7 +450,6 @@ impl App {
         self.icons.clear();
         self.package_notices.clear();
         self.built.clear();
-        self.wasm_built.clear();
         if let Some(error) = error {
             self.status = error;
         }
@@ -1427,7 +1421,6 @@ impl eframe::App for App {
                     ui.separator();ui.heading("Game resource ceilings");
                     let memory_control = ui.horizontal(|ui| { ui.label("Memory ceiling (MiB)");ui.add(egui::DragValue::new(&mut self.settings_draft.memory_ceiling_mib).range(1..=4096)) }).inner;
                     if self.focus_memory_settings { memory_control.scroll_to_me(Some(egui::Align::Center));self.focus_memory_settings=false; }
-                    ui.horizontal(|ui| { ui.label("Tick deadline (ms)");ui.add(egui::Slider::new(&mut self.settings_draft.tick_deadline_ms,10..=1000).step_by(10.0)); });
                     let mut watchdog_enabled = self.settings_draft.native_watchdog_seconds != 0;
                     if ui.checkbox(&mut watchdog_enabled,"Native frame-stall watchdog (diagnostic reports)").changed() {
                         self.settings_draft.native_watchdog_seconds = if watchdog_enabled { 30 } else { 0 };
@@ -1465,18 +1458,11 @@ impl eframe::App for App {
                     }
                     #[cfg(target_os = "linux")]
                     {
-                        ui.label("C/WASI build tools folder (optional; empty uses system tools)");
-                        ui.text_edit_singleline(&mut self.settings_draft.wasi_sysroot_directory);
                         ui.label("Native tools folder (optional; empty uses installed libraries)");
                         ui.text_edit_singleline(&mut self.settings_draft.native_sysroot_directory);
                         ui.label("Use this for a separate native SDL2/Vulkan/glslang development installation.");
-                        ui.label("Native source ports use Clang 18 and lld-18. The separate Wasm build also needs wasi-libc and libclang-rt-18-dev-wasm32; set this folder only for a separate WASI installation.");
-                        if ui.button("Check C/WASI build tools").clicked() {
-                            self.status = match crate::c_toolchain::check_draft(&self.settings_draft.wasi_sysroot_directory) {
-                                Ok(root) => format!("C/WASI build tools ready: {}. Save settings to use this folder.", root.display()),
-                                Err(error) => format!("C/WASI build tools: {error:#}"),
-                            };
-                        }
+                        ui.label("Native source ports use the verified Clang 18 and lld-18 toolchain.");
+
                     }
                     egui::ComboBox::from_label("Renderer (restart app after changing)").selected_text(&self.settings_draft.renderer).show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.settings_draft.renderer,"vulkan".into(),"Vulkan");

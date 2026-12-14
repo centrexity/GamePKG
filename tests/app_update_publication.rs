@@ -155,3 +155,20 @@ fn unsupported_platform_does_not_attempt_publication() {
     );
     assert!(source.is_dir() && !target.exists());
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[test]
+fn nested_publication_preserves_contents_and_never_replaces() {
+    let root = Root::new();
+    let source = stage(root.path(), "staged");
+    fs::create_dir(source.join("nested")).unwrap();
+    fs::write(source.join("nested/file"), b"new").unwrap();
+    let target = root.path().join("published");
+    exclusive::move_exclusive(&source, &target).unwrap();
+    assert!(!source.exists());
+    assert_eq!(fs::read(target.join("nested/file")).unwrap(), b"new");
+    let second = stage(root.path(), "staged2");
+    assert!(exclusive::move_exclusive(&second, &target).is_err());
+    assert_eq!(fs::read(target.join("nested/file")).unwrap(), b"new");
+    assert!(second.join("payload").is_file());
+}
