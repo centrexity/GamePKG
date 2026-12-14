@@ -1,5 +1,7 @@
 """Verify the actual extracted distribution, including isolated build and desktop play."""
 import argparse
+import contextlib
+import re
 import hashlib
 import json
 import os
@@ -14,11 +16,15 @@ from windows_native_gui import write_recipe, matches_frame
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('archive', type=Path)
+parser.add_argument('--work-dir', type=Path, help='Retain private extracted qualification files in a new directory')
 args = parser.parse_args()
 archive = args.archive.resolve()
 expected = archive.with_suffix(archive.suffix + '.sha256').read_text().split()[0]
 assert hashlib.file_digest(archive.open('rb'), 'sha256').hexdigest() == expected
-with tempfile.TemporaryDirectory(prefix='gamepkg-release-test-') as directory:
+if args.work_dir is not None:
+    args.work_dir.mkdir(parents=True, exist_ok=False)
+workspace = contextlib.nullcontext(str(args.work_dir)) if args.work_dir else tempfile.TemporaryDirectory(prefix='gamepkg-release-test-')
+with workspace as directory:
     root = Path(directory)
     with tarfile.open(archive) as package:
         assert all(not member.issym() and not member.islnk() for member in package.getmembers())
@@ -56,6 +62,7 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-release-test-') as directory:
     recipe = root / 'native-recipe'
     write_recipe(recipe, game_id)
     run('pack', recipe, '-o', root / 'game.gamepkg', '--key', root / 'creator.key')
+    (root / 'creator.key').unlink()
     run('install', root / 'game.gamepkg', '--trust-creator')
     run('build', game_id, '--target', 'native')
     assert 'compiled game verified' in run('integrity-check', game_id)
@@ -72,12 +79,12 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-release-test-') as directory:
         for _ in range(100):
             if app.poll() is not None:
                 raise RuntimeError(log_path.read_text(errors='replace'))
-            window = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', r'^GamePKG native image fixture$'], env=env, capture_output=True, text=True)
+            window = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^GamePKG native image fixture — GamePKG '+re.escape(build['version'])+'$'], env=env, capture_output=True, text=True)
             if window.returncode == 0:
                 break
             time.sleep(.1)
         else:
-            raise AssertionError('extracted desktop did not open')
+            raise AssertionError('extracted desktop window was not found: '+log_path.read_text(errors='replace'))
         screenshot = root / 'play.png'
         from PIL import Image
         deadline=time.monotonic()+30
