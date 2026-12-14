@@ -43,6 +43,12 @@
   </keywords>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.1" date="2026-12-14">
+      <description>
+        <p>Separate game object admission from trusted GamePKG runtime imports, retaining confinement and signed resource limits.</p>
+        <p>Include native optimized builds and release cursor capture when the game loses focus.</p>
+      </description>
+    </release>
     <release version="0.3.1" date="2026-12-10">
       <description>
         <p>Product version 0.3.1 with the guest ABI unchanged at 0.1.38.</p>

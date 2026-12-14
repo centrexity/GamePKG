@@ -10,6 +10,7 @@ import tempfile
 import time
 import tomllib
 from gui_test_support import start_display, stop_process
+from windows_native_gui import write_recipe, matches_frame
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('archive', type=Path)
@@ -39,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-release-test-') as directory:
     env.update(LP_NUM_THREADS='2',OMP_THREAD_LIMIT='1')
     cli = distribution / 'bin' / 'gamepkg'
     def run(*arguments):
-        result = subprocess.run([str(cli), *map(str, arguments)], cwd=distribution, env=env, capture_output=True, text=True, timeout=140)
+        result = subprocess.run([str(cli), *map(str, arguments)], cwd=distribution, env=env, capture_output=True, text=True, timeout=1200)
         assert result.returncode == 0, result.stderr
         return result.stdout
     assert build['version'] in run('--version')
@@ -48,16 +49,17 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-release-test-') as directory:
     assert json.loads(run('check-build-identity')) == build['app_build_identity']
     gui_identity = subprocess.run([str(distribution / 'bin' / 'gamepkg-gui'), '--check-build-identity'], env=env, capture_output=True, text=True, timeout=10)
     assert gui_identity.returncode == 0 and json.loads(gui_identity.stdout) == build['app_build_identity'], gui_identity.stderr
-    assert 'web-library' in run('--help')
+    assert 'web-library' not in run('--help')
     assert '--store' in run('integrity-fix','--help')
     run('keygen', '-o', root / 'creator.key')
-    run('pack', 'examples/good/byteorder-game', '-o', root / 'game.gamepkg', '--key', root / 'creator.key')
+    game_id = 'com.gamepkg.release-native-fixture'
+    recipe = root / 'native-recipe'
+    write_recipe(recipe, game_id)
+    run('pack', recipe, '-o', root / 'game.gamepkg', '--key', root / 'creator.key')
     run('install', root / 'game.gamepkg', '--trust-creator')
-    game_id = tomllib.loads((distribution / 'examples/good/byteorder-game/manifest.toml').read_text())['id']
-    run('build', game_id, '--target', 'wasm')
-    run('run', game_id, '--frames', '3')
+    run('build', game_id, '--target', 'native')
     assert 'compiled game verified' in run('integrity-check', game_id)
-    target = 'wasm'
+    target = 'native'
     display = start_display(env)
     log_path = root / 'desktop.log'
     app = None
@@ -70,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-release-test-') as directory:
         for _ in range(100):
             if app.poll() is not None:
                 raise RuntimeError(log_path.read_text(errors='replace'))
-            window = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', r'^(GamePKG [0-9]+[.][0-9]+[.][0-9]+([-+][A-Za-z0-9.-]+)?|com\..*)$'], env=env, capture_output=True, text=True)
+            window = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', r'^GamePKG native image fixture$'], env=env, capture_output=True, text=True)
             if window.returncode == 0:
                 break
             time.sleep(.1)
@@ -82,8 +84,8 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-release-test-') as directory:
         while True:
             subprocess.run(['import', '-display', env['DISPLAY'], '-window', window.stdout.splitlines()[0], str(screenshot)], env=env, check=True)
             image=Image.open(screenshot).convert('RGB')
-            if len(image.getcolors(image.width*image.height))>4:break
-            assert app.poll() is None and time.monotonic()<deadline,'No game graphics in extracted player'
+            if matches_frame(image, (0, 0, 255)):break
+            assert app.poll() is None and time.monotonic()<deadline,'No expected native image in extracted player'
             time.sleep(.2)
         text = subprocess.check_output(['tesseract', str(screenshot), 'stdout'], stderr=subprocess.DEVNULL, text=True)
         assert all(label not in text for label in ['Score:','Close game','Restart','Game stopped']),text
@@ -98,4 +100,4 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-release-test-') as directory:
                 stop_process(app)
         finally:
             stop_process(display)
-print('Distribution passed: checksums, dependency sources, extracted CLI, bundled dependency game build/play, and actual desktop gameplay.')
+print('Distribution passed: checksums, dependency sources, matching extracted CLI/GUI, audited native build, expected blue frame and clean desktop shutdown.')

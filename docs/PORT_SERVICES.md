@@ -3523,3 +3523,20 @@ The executable receipt binds the optimized-runtime policy and toolchain identity
 The optimized executable replaces the ordinary cached build and uses the same
 verified Play action. Rebuild selects the ordinary runtime profile. This mode
 can take substantially longer and use more compiler memory.
+
+## Game and runtime audit boundary (0.4.1)
+
+Both native game compilation passes must pass source and relocatable-object
+admission before the fixed GamePKG runtime is linked. Direct platform imports,
+private host entry points and replacement runtime definitions remain forbidden
+in game objects. Packages cannot select trusted host sources or dependencies.
+
+The final executable includes GamePKG-owned services in both bootstrap modes.
+The private-transport bootstrap also supplies local tasks, synchronization and
+memory; Rust may introduce platform imports such as `dlsym` when these services
+are used. Such imports in the combined image are not game imports. Final-link
+checks therefore use the trusted local-runtime policy for that bootstrap,
+matching the existing separation for the in-process runtime. Structural checks,
+bitcode rejection, pinned toolchain/runtime identities, executable receipts,
+signed memory enforcement, publisher verification and process confinement stay
+in force. Standalone images can still use the stricter `Confined` import audit.

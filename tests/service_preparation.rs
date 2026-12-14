@@ -1739,3 +1739,56 @@ fn local_wait_sets_are_atomic_and_keep_every_object_audited() {
         assert!(gamepkg::build_policy::require(Some(profile)).is_err());
     }
 }
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires the isolated Rust toolchain and bubblewrap"]
+fn local_service_runtime_imports_do_not_bypass_the_game_object_audit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut files = helper::fixture("examples/minimal");
+    let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
+    manifest.native_services = true;
+    manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
+    files.insert(
+        "manifest.toml".into(),
+        toml::to_string(&manifest).unwrap().into_bytes(),
+    );
+    files.insert(
+        "source/src/lib.rs".into(),
+        b"pub fn game_main() { let _ = gamepkg::local_task_status(); }".to_vec(),
+    );
+    let package = helper::sign(&files, root.path());
+    let checked =
+        CheckedSources::verify(&mut gamepkg::archive::Package::open(&package).unwrap()).unwrap();
+    let plan = Plan::new(
+        Target::Linux64,
+        "game_main",
+        vec![],
+        LocalLayout::NativeServices,
+        true,
+    )
+    .unwrap();
+    let artifact = preparation::build(root.path(), &checked, &plan, vec![], vec![]).unwrap();
+    assert!(artifact.executable().unwrap().is_file());
+    let receipt = artifact.receipt();
+    assert_eq!(receipt.bootstrap, preparation::Bootstrap::HistoricalPipe);
+    assert_eq!(receipt.game.sdk, gamepkg::port_host::build_identity());
+    assert_port_object_receipts(receipt);
+    assert_eq!(
+        checked.manifest().limits.hard_memory_bytes,
+        384 * 1024 * 1024
+    );
+    // Even a signed package cannot relabel the host implementation as game code.
+    files.insert(
+        "source/src/lib.rs".into(),
+        include_bytes!("../engines/native-services/local_runtime.rs").to_vec(),
+    );
+    let invalid = helper::sign(&files, root.path());
+    assert!(
+        CheckedSources::verify(&mut gamepkg::archive::Package::open(&invalid).unwrap()).is_err()
+    );
+    for symbol in ["dlsym", "dlopen", "__imp_GetProcAddress"] {
+        assert!(gamepkg::port_host::audit::check_symbols([symbol], []).is_err());
+        assert!(gamepkg::port_host::audit::check_symbols([], [symbol]).is_err());
+    }
+}

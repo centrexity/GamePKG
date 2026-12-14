@@ -62,7 +62,6 @@ pub mod hostapi;
 
 pub mod updates;
 
-#[cfg(all(target_os = "linux", feature = "gui"))]
 mod compiler;
 
 pub mod creator;
@@ -86,6 +85,7 @@ pub mod integrity;
 
 pub mod web_library;
 
+#[cfg(target_os = "linux")]
 mod exclusive;
 mod files;
 

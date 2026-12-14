@@ -831,9 +831,13 @@ fn linked_import_denied(symbol: &str) -> bool {
 /// image whose hash enters the receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkedAudit {
-    /// Minimal private-transport bootstrap plus audited guest objects. It must
-    /// not import any platform service directly.
+    /// Standalone image without a linked GamePKG service implementation.
+    /// Keep the stricter combined-image check for direct platform imports.
     Confined,
+    /// Fixed private-transport bootstrap containing GamePKG local task, memory
+    /// and synchronization services. Its platform imports belong to the trusted
+    /// runtime; both game compilation passes must pass the object audit first.
+    TrustedLocalRuntime,
     /// Checkout-backed runtime that links GamePKG's own host service
     /// implementation in-process. Those trusted host services legitimately
     /// import graphics, window, file and network APIs; pass-1 and pass-2 guest
@@ -1172,6 +1176,29 @@ mod tests {
             LinkedAudit::Confined,
         )
         .unwrap();
+        // The fixed private-transport runtime also owns OS services. Pulling
+        // in its local dispatch can reach Rust's platform symbol resolver.
+        check(
+            "local-host-nm",
+            "dlsym@GLIBC_2.34\n",
+            LinkedAudit::TrustedLocalRuntime,
+        )
+        .unwrap();
+        assert!(check("standalone-nm", "dlsym@GLIBC_2.34\n", LinkedAudit::Confined,).is_err());
+        // Trust at the final host link never authorizes a game object to
+        // import or replace the same platform or private runtime symbols.
+        for symbol in [
+            "dlsym",
+            "_dlsym",
+            "__imp_dlsym",
+            "dlopen",
+            "gamepkg_local_call",
+        ] {
+            assert!(check_symbols([], [symbol]).is_err(), "{symbol}");
+            if symbol != "gamepkg_local_call" {
+                assert!(check_symbols([symbol], []).is_err(), "{symbol}");
+            }
+        }
         // GamePKG's own in-process host services are allowed to reach the
         // platform. Guest source remains subject to the object audit below.
         check(

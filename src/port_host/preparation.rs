@@ -1644,15 +1644,16 @@ fn finish(
     audited.verify()?;
     let filename = filename(plan.target);
     let binary_path = directory.path().join(filename);
-    // The trusted linker has consumed the LTO objects. Reject surviving bitcode
-    // and audit imports while the symbol table is still present. Only the
-    // minimal confined bootstrap forbids all direct imports; the in-process
-    // runtime contains GamePKG's own audited host services, while guest objects
-    // have already passed the object audit.
+    // Both game compilation passes were independently audited before linking.
+    // The final executable also contains fixed GamePKG-owned services: even
+    // the private-transport bootstrap implements local tasks and memory. Its
+    // Rust/platform imports cannot be attributed to the game after linking.
+    // Keep the structural/bitcode and symbol-format checks on this exact image;
+    // direct game imports remain forbidden at the pre-link object boundary.
     let policy = if bootstrap == Bootstrap::InProcess {
         super::audit::LinkedAudit::TrustedInProcessHost
     } else {
-        super::audit::LinkedAudit::Confined
+        super::audit::LinkedAudit::TrustedLocalRuntime
     };
     super::audit::linked_binary(&nm, &binary_path, policy)?;
     strip_binary(&strip, &binary_path)?;
