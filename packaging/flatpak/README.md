@@ -4,7 +4,7 @@
 an installable `gamepkg-<version>-x86_64.flatpak` bundle:
 
 ```sh
-packaging/flatpak/build.sh dist/gamepkg-0.3.1-linux-x86_64.tar.gz
+packaging/flatpak/build.sh dist/gamepkg-0.4.1-linux-x86_64.tar.gz
 ```
 
 The result and its `.sha256` are written to `~/gamepkg-flatpak` by default;
@@ -26,12 +26,12 @@ reads `app-path` from `/.flatpak-info` and starts the released `gamepkg-gui`
 launcher sets `GAMEPKG_FLATPAK=1`, so portable in-app updates stay disabled and
 Flatpak remains the update source. Host requirements are the same as for the
 portable release: `bubblewrap`, `prlimit`, `timeout`, a user systemd session, a
-Rust toolchain with `wasm32-unknown-unknown`, and Slang.
+native Rust toolchain, and Slang for shader packages.
 
 Install a local bundle with:
 
 ```sh
-flatpak install --user ./gamepkg-0.3.1-x86_64.flatpak
+flatpak install --user ./gamepkg-0.4.1-x86_64.flatpak
 ```
 
 The CLI is reachable through the launcher:
@@ -42,7 +42,7 @@ flatpak run --command=gamepkg-flatpak-cli com.gamepkg.GamePKG --version
 
 ## Files
 
-- `com.gamepkg.GamePKG.yml` — canonical manifest for the 0.3.1 release. Update
+- `com.gamepkg.GamePKG.yml` — canonical manifest for the 0.4.1 release. Update
   the archive URL, version and SHA-256 for each release.
 - `gamepkg-flatpak.c` — host-forwarding launcher compiled into the bundle.
 - `com.gamepkg.GamePKG.desktop`, `com.gamepkg.GamePKG.metainfo.xml`,
