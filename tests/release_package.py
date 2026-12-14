@@ -1,7 +1,6 @@
 """Verify the actual extracted distribution, including isolated build and desktop play."""
 import argparse
 import contextlib
-import re
 import hashlib
 import json
 import os
@@ -79,8 +78,10 @@ with workspace as directory:
         for _ in range(100):
             if app.poll() is not None:
                 raise RuntimeError(log_path.read_text(errors='replace'))
-            window = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', '^GamePKG native image fixture — GamePKG '+re.escape(build['version'])+'$'], env=env, capture_output=True, text=True)
+            window = subprocess.run(['xdotool', 'search', '--onlyvisible', '--name', r'^GamePKG native image fixture'], env=env, capture_output=True, text=True)
             if window.returncode == 0:
+                title = subprocess.check_output(['xdotool', 'getwindowname', window.stdout.splitlines()[0]], env=env, text=True).strip()
+                assert title == 'GamePKG native image fixture — GamePKG '+build['version'], title
                 break
             time.sleep(.1)
         else:
