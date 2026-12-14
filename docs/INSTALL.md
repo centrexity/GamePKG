@@ -1,80 +1,65 @@
-# Install the Linux development preview
+# Install GamePKG 0.4.1 on Linux
 
-After installation, open **Settings → GamePKG updates** to check for a newer stable release. **Download and install GamePKG update** downloads to a temporary file, verifies it, and installs it automatically into a versioned portable folder beside the current copy (or under the GamePKG data folder for other layouts). **Restart into updated GamePKG** launches the new copy after you close running games. The old portable folder is kept for rollback; update your shortcuts to the new copy. Your library, ROM selections, saves and settings stay in their existing locations. The app updater requires curl, but no Python or administrator access.
+Verify and extract the portable archive into a folder you control:
 
-This archive contains the GamePKG command-line program and desktop library. It does not include a compiler or Tor. Host binaries are provided for Linux x86-64; game packages still ship source and compile locally in an isolated process.
+```sh
+sha256sum -c gamepkg-0.4.1-linux-x86_64.tar.gz.sha256
+tar -xzf gamepkg-0.4.1-linux-x86_64.tar.gz
+cd gamepkg-0.4.1-linux-x86_64
+./bin/gamepkg-gui
+```
 
-Keep `share/gamepkg/native-service-sdk.tar.gz` alongside the `bin` directory.
-When an admitted game uses the shared native services, GamePKG verifies this
-bundle against the hash built into the app, then builds the compatibility
-layer from its included Rust sources and locked dependencies. This step works
-offline with Rust and Cargo installed, and uses no Python or repository checkout.
-The first build compiles the optimized compatibility layer. Later builds
-reuse its local source and compiler cache after checking the cached source.
-The Linux native build also needs the ALSA and udev development files
-(`pkg-config`, `libasound2-dev`, and `libudev-dev` on Ubuntu).
+Run `./bin/gamepkg --help` for the CLI. Keep
+`share/gamepkg/native-service-sdk.tar.gz` beside the `bin` directory. GamePKG
+verifies this source bundle against the app's built-in hash and builds its
+shared runtime from locked dependencies. Players need Rust and Cargo, but no
+Python or repository checkout. Game packages carry dependency-free Rust source;
+GamePKG owns the input, graphics, audio, file, networking and process services.
 
-These builds target Ubuntu 24.04 or a compatible system with glibc 2.39 or newer. The desktop requires a working X11 or Wayland display, Vulkan and ALSA. OpenGL is available explicitly with `--renderer opengl`. The exact builder libc version and executable hashes are recorded in BUILD.json. Dependency license expressions and original notices are included in DEPENDENCIES.json and third-party-licenses/. Original resolved dependency source archives are preserved as directories in third-party-sources/, including notices embedded in source and bundled fonts.
+The x86-64 archive targets Ubuntu 24.04 or a compatible system with glibc 2.39
+or newer. BUILD.json records the builder's libc and executable hashes. A desktop
+needs X11 or Wayland, a working Vulkan driver and audio support. OpenGL for the
+library UI can be selected with `--renderer opengl`; native raster games use
+Vulkan. Dependency sources and license notices accompany the distribution.
 
-1. Check the downloaded archive against its .sha256 file with `sha256sum -c gamepkg-0.1.31-linux-x86_64.tar.gz.sha256`.
-2. Extract it into a folder you control with `tar -xzf gamepkg-0.1.31-linux-x86_64.tar.gz`.
-3. Enter the extracted folder. Run `./bin/gamepkg --help` for the CLI or `./bin/gamepkg-gui` for the desktop.
-
-On Ubuntu 24.04, install the runtime tools needed for isolated builds, downloads, previews, and audio:
+Install runtime and native build prerequisites on Ubuntu:
 
 ```sh
 sudo apt install bubblewrap coreutils util-linux curl ffmpeg libasound2t64 libudev1 libvulkan1 mesa-vulkan-drivers xdg-desktop-portal xdg-desktop-portal-gtk zenity
-# For C-based source ports:
-sudo apt install clang-18 lld-18 wasi-libc libclang-rt-18-dev-wasm32
+sudo apt install build-essential pkg-config libasound2-dev libudev-dev llvm-18 clang-18 lld-18
 ```
 
-Install Rust with rustup using its official instructions at https://rustup.rs, then add the game compilation target:
+Install Rust using the official instructions at https://rustup.rs. Namespace
+support is required for isolated compilation. A denied sandbox stops the build;
+there is no unsandboxed fallback. Shader-free native games do not need Slang.
+For shader packages, use the exact Slang SDK named by GamePKG's settings and
+compiler checks; the included maintainer installer can prepare it. Native
+SPIR-V/WGSL rendering uses Vulkan. DXIL and Metal compilation do not establish
+native playback support.
 
-```sh
-rustup target add wasm32-unknown-unknown
-curl --fail --location --output slang-2026.19.tar.gz https://github.com/shader-slang/slang/releases/download/v2026.19/slang-2026.19-linux-x86_64-glibc-2.27.tar.gz
-echo '5899bd40c3d1ee60eadd1d1b37acc4e88ae65cc25ac61651534d55b71a85fe75  slang-2026.19.tar.gz' | sha256sum --check
-mkdir -p "$HOME/.local/share/gamepkg"
-mkdir "$HOME/.local/share/gamepkg/slang-2026.19"
-tar -xzf slang-2026.19.tar.gz -C "$HOME/.local/share/gamepkg/slang-2026.19"
-```
+Choose **Add** to inspect a signed native package from a local file or HTTPS
+URL. Review the creator fingerprint and permissions, approve installation, then
+choose **Build** and **Play**. **Build optimized** rebuilds the port and shared
+runtime with stronger optimization and can take longer. GamePKG retains signed
+memory limits, scoped saves, publisher identity and source/object admission.
 
-After the checksum passes, extract into the new Slang folder as shown above. No Python installer is needed. Enter that folder in the desktop Settings page, or set GAMEPKG_SLANG_ROOT to it for the CLI. Namespace support is required for isolated builds; a denied sandbox stops compilation. Vulkan with WGSL is the default desktop shader path. DXIL compilation additionally requires the pinned DXC installer; native Metal/DXIL playback remains unfinished.
+Version 0.4.0 retired Tick/Wasm Build, Play and web export. Legacy examples and
+packages remain inspectable but need migration to native `game_main` services;
+the included older demos are not a ready-to-play catalog for 0.4.1.
 
-Choose **Add** in the desktop library to install a signed package from a file or HTTPS URL. Review its creator fingerprint and permissions, approve installation, choose Build, then Play. Build creates a native Linux executable only. Use Build Wasm for that separate target. Native C-based ports need Clang 18 and lld-18; only the optional Wasm target needs WASI libraries. Shader-free native games do not require Slang. A game that requires a ROM needs a file you supply explicitly. Open its game page and click each ROM file field to open the system file picker. Choosing a file remembers its location for that game; cancelling keeps the previous choice. Importing a .gamepkglist only adds catalog entries; it does not download games.
+ROMs and original game data are supplied by you and are never included in the
+app. Select each required file on the game's page; locations are remembered
+separately. Importing a `.gamepkglist` adds catalog entries without downloading
+games or approving creators. **Refresh library** updates followed catalogs.
+Use **Repair assets** or `gamepkg integrity-fix GAME_ID --store FILE` to repair
+shared assets from the original store.
 
-To try a ready-to-install game, click **Add** in the desktop library, paste this catalog URL, and choose **Import .gamepkglist**:
+**Settings → GamePKG updates** can verify and install a newer stable release in
+a sibling versioned folder. The previous version is retained for rollback;
+your library, ROM selections, saves and settings stay in place. Updates use
+curl and need neither Python nor administrator access. Keep private creator
+keys private; players do not need a signing key.
 
-```text
-https://github.com/centrexity/GamePKG/releases/download/v0.1.6/demos.gamepkglist
-```
-
-The catalog adds ready-to-install example games without downloading them. Click Collect Stars to open its game page, choose **Download / inspect**, review and approve its creator, then **Build** and **Play**. The examples require no ROM. In Collect Stars, use the arrow keys or WASD to move toward the yellow target; collecting stars increases your score and unlocks achievements. In Shape Playground and PNG Sprite Playground, hold Left or Right to move the square or sprite. Use **Back to game** to return to its page, then **Back to library** to browse your games. The demo manifests contain signed update URLs, so **Check for updates** can verify whether a newer same-creator version is available. For offline use, download the [demo store](https://github.com/centrexity/GamePKG/releases/download/v0.1.6/demos.gamepkgstore), then inspect and import that local file. [Demo checksums](https://github.com/centrexity/GamePKG/releases/download/v0.1.6/demo-packages.sha256) cover the packages, catalog and store.
-
-The window opens immediately while catalog reads and installed packages are verified off the UI thread; **Loading library…** stays visible until every package has passed strict verification and playable rows are ready. List URLs imported through **Add** (or `import-list`) are remembered, including GitHub projects and Tor URLs. **Refresh library** updates all saved URLs and adds their latest game information without downloading games or approving creators. On **Add**, use **Update list** for one URL or **Remove list** followed by **Confirm removal** to stop following it. Removal keeps installed games and entries supplied by other lists. Failed updates keep the last good list. Re-import older list URLs once to start remembering them. Local files are imported as offline snapshots.
-
-To create your own signed package from an included example, generate a private creator key outside the example directory:
-
-```sh
-./bin/gamepkg keygen -o /tmp/gamepkg-example.key
-./bin/gamepkg pack examples/good/collect-stars -o /tmp/collect-stars.gamepkg --key /tmp/gamepkg-example.key
-./bin/gamepkg install /tmp/collect-stars.gamepkg --trust-creator
-./bin/gamepkg build com.gamepkg.collect-stars
-./bin/gamepkg-gui --play com.gamepkg.collect-stars
-```
-
-Keep private creator keys private. Players do not need a key to install or play games; the signed manifest carries the public creator key. Checksums detect download corruption; they do not establish an independent publisher identity.
-
-The browser library is included. Run `./bin/gamepkg web-library` and open its printed session link. It needs no separate storage package. The Rust host retains the native records; standard browser storage optionally caches library information and icons. Use the desktop or CLI for installation, builds, gameplay and repairs.
-
-Open a game’s page and click each ROM file field to select its named file. Their locations are remembered separately across restarts; Play can launch any configured game. To repair damaged shared assets, open **Add**, enter the original local `.gamepkgstore` path, return to the library, and choose **Repair assets**, or run `./bin/gamepkg integrity-fix GAME_ID --store original.gamepkgstore`.
-
-For separately installed WASI libraries, set **Settings → C/WASI build tools folder** to the sysroot folder (either `/usr` or a folder containing `usr/include/wasm32-wasi` and its matching libraries). Use **Check C/WASI build tools**, then **Save settings**. Leave it empty for system packages. Engine-specific environment overrides still take precedence. The Windows compiler uses the settings saved inside its Linux environment.
-
-## Ports checkout
-
-Native engine ports and their game-specific setup live in the separate
-GamePKG Ports checkout. GamePKG core installs signed packages and provides
-generic host services; it does not include game media or engine recipes. Follow
-the Ports checkout documentation for port-specific prerequisites, manifests and
-source kits.
+Native port recipes, source provenance and individual gameplay qualification
+live in the separate GamePKG Ports repository. Availability of a shared service
+does not mean every port is playable.

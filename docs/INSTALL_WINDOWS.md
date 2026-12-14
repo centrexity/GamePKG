@@ -1,65 +1,49 @@
-# Windows host development preview
+# Install GamePKG 0.4.1 on Windows
 
-Open **Settings → GamePKG updates** to check for a newer stable Windows release. **Download and install GamePKG update** downloads to a temporary file, verifies it, and installs it automatically into a versioned portable folder beside the current copy (or under the GamePKG data folder for other layouts). **Restart into updated GamePKG** launches the new copy after running games close. The updater keeps the previous portable folder for rollback and preserves your library, ROM selections, saves and settings. Update your shortcuts to the new copy. App updates use Windows curl and do not require Python, WSL or administrator access.
+Verify `gamepkg-0.4.1-windows-x86_64.zip` against its `.sha256` file, then extract
+it into a folder you control. Launch `bin\gamepkg-gui.exe`, or run
+`bin\gamepkg.exe --help` in PowerShell. Keep the complete extracted folder,
+including `share/gamepkg/native-service-sdk.tar.gz`. BUILD.json records the
+executable hashes; dependency sources and license notices are included.
 
-This archive contains `bin/gamepkg.exe` and `bin/gamepkg-gui.exe`, example source, original dependency sources, license notices and SHA-256 metadata. Extract it into a folder you control. Verify the ZIP against its `.sha256` file; executable hashes are in `BUILD.json`.
+The desktop requires a working graphics driver. Vulkan is the default renderer;
+`gamepkg-gui.exe --renderer opengl` explicitly selects OpenGL for the library
+UI. Native raster games require Vulkan. These requirements do not establish
+compatibility with every physical GPU, controller or audio device.
 
-Run `bin\gamepkg.exe --help` in PowerShell, or launch `bin\gamepkg-gui.exe` for the desktop library. Inspection, creator approval and installed-library metadata use the same verified package format as Linux. The host requires a working desktop graphics driver.
+Choose **Add** to inspect a signed native package, review and approve its
+creator and permissions, then choose **Build** and **Play**. GamePKG prepares
+its verified native Rust compiler, standard library and linker. Native game
+builds do not require WSL or Python. The matching source SDK is authenticated
+against the app's built-in hash before the shared runtime is built. Game code
+remains dependency-free and uses GamePKG-owned input, graphics, audio, file and
+network services. Source/object admission, executable receipts, signed memory
+limits and AppContainer/job confinement remain enforced.
 
-## Ordinary Rust source games in the development app
+**Build optimized** rebuilds the port and shared runtime with stronger
+optimization and can take longer. Shader packages require the exact verified
+Slang toolchain, which GamePKG can prepare on supported Windows systems.
+SPIR-V/WGSL serve Vulkan; DXIL/Metal compiler availability does not establish
+native playback support. Engine profiles and individual ports retain their
+own migration and qualification requirements.
 
-The current development source (commit `0f9c0a0` and later) connects the default
-**Build** and **Play** actions to direct Windows x86/x64 machine code for ordinary
-Rust game packages. Its verified Rust compiler, standard library and native
-linker are prepared automatically. Players need neither WSL nor Python. The
-published 0.1.31 app includes this integration; older engine-only 0.1.18
-hardware previews do not.
+Version 0.4.0 retired Tick/Wasm Build, Play and web export. The old optional
+WSL Wasm compiler connection and older demo recipes are not supported player
+workflows in 0.4.1. Legacy signed packages remain inspectable for migration to
+native `game_main` services.
 
-Import a signed package, approve its creator, open the game page and select
-**Build**. Its native build is selected automatically for Play. Native source
-uses scoped asset, ROM, input, drawing, audio, save and network operations; raw
-file/process/network access remains blocked. The compiler and game use separate
-AppContainer/jobs with explicit private file grants and memory/time bounds.
+Supply original ROMs or game data only when the signed package requests them.
+No game media is included. Your creator approvals, library, ROM selections,
+saves and settings remain in their existing locations. Keep private creator
+keys private; players do not enter a signing key.
 
-On 64-bit Windows, native Slang shader tools are also prepared automatically;
-leave the Slang folder empty unless selecting the exact official 2026.19 SDK.
-Both 32-bit and 64-bit apps can use that compiler on an AMD64 64-bit OS. SPIR-V
-and WGSL serve Vulkan, and GLSL serves OpenGL. Shader-free native games also work
-on 32-bit Windows; a shader compiler for that OS remains unfinished. Windows
-DXIL builds prepare the verified Microsoft DXC 1.9.2609 SDK automatically when
-the DXC folder is empty. Selecting a folder requires the complete exact official
-SDK. DXIL compilation/cache checks pass, but DXIL has no desktop playback
-renderer yet; keep SPIR-V/WGSL for Vulkan or GLSL for OpenGL. The native source-game pipeline passes signed Build, normal
-loading, save/history, shader validation, corrupt-output and denied-host-include
-checks. These checks do not prove physical GPU/controller/audio compatibility
-for every game.
+**Settings → GamePKG updates** verifies newer stable Windows releases and
+installs them in versioned portable folders. Restart into the new version after
+running games close. The old folder is kept for rollback. Updates use Windows
+curl and require neither WSL, Python nor administrator access. Point shortcuts
+to the updated executable when changing portable folders.
 
-Engine ports are documented in the separate Ports checkout; GamePKG core does
-not enable every engine profile on Windows. **Build Wasm** and web export remain explicit alternatives.
-
-## Optional Wasm compiler connection
-
-The current source has an **experimental, opt-in WSL 2 compiler connection**. End-to-end builds through WSL 2, core/component playback, integrity repair and actual native GUI shader rendering/input passed on a hosted Windows runner using software OpenGL. Hardware graphics drivers were not tested exhaustively. The existing Linux preview provides the verified build/play workflow.
-
-To configure the experimental connection, install a WSL 2 Linux distribution and prepare its GamePKG compiler with the same version as the Windows host, Rust's `wasm32-unknown-unknown` target, bubblewrap, and the pinned Slang compiler following the Linux setup instructions. Use a Linux compiler built from the same GamePKG version as the Windows host; it includes the internal compiler worker. Download its archive and checksum, verify and extract them inside WSL, and follow its `INSTALL.md` to install the compiler prerequisites. The Linux command-line binary also needs the listed ALSA runtime library; no Linux desktop display is needed for compilation. Test a source build inside Linux first. A different host/compiler version cannot serve as the matching compiler.
-
-In the Windows settings page, supply the distribution name and the absolute Linux path to its `gamepkg` executable, for example `GamePKG-Ubuntu-24.04` and `/opt/gamepkg/bin/gamepkg`. Both fields must be supplied together; blank fields disable the connection. These values can also be set as `windows_compiler_distribution` and `windows_compiler_executable` in the settings file. Slang configuration inside the Linux distribution controls its compiler installation.
-
-Build/Rebuild sends only the verified source game and referenced shared assets through a private request store. Saves, history, user ROMs and keys are excluded. The Linux worker builds offline in the existing sandbox, then the Windows host validates the returned package identity, backend, host version, output checksums, shader declarations and playable runtime profile before accepting it. WSL 1, missing distributions, version mismatches, changed settings and invalid responses fail without a native unsandboxed build fallback. Launcher execution and output draining have deadlines.
-
-Keep creator keys private. Players do not enter a signing key; signed game manifests carry the creator's public key. Native Windows build and runtime regression checks do not by themselves verify actual desktop GPU playback or isolated compilation.
-
-For an actual Windows/WSL integration check after setup, build the current Windows CLI and run `python tests/windows_wsl.py --distribution YOUR-DISTRIBUTION --compiler /absolute/linux/path/gamepkg`. It signs temporary source fixtures, uses normal Windows Build, plays core/component games, damages a compiled file and repairs it through WSL. It does not substitute fixture-copy tests for the real compiler connection. Desktop GPU rendering needs separate verification.
-
-Add `--gui` with Pillow installed and a working OpenGL driver to verify actual blue/green shader pixels and held/released keyboard input for both runtime profiles. The hosted test uses checksum-pinned Mesa 26.2.4 DLLs only in its build folder; those test DLLs are excluded from the distribution. Screenshots and diagnostics are retained as a separate test artifact.
-
-The optional Wasm compiler connection requires a Linux worker with exactly the same GamePKG version. Use the Linux and Windows archives from the same release for that connection. The full source preflight policy and built-in engine version are checked before compiler outputs are accepted.
-
-## Ports checkout
-
-Native engine ports, their game-specific prerequisites and their signed recipes
-live in the separate GamePKG Ports checkout. GamePKG core installs signed
-packages, provides generic host services and never includes game media. Follow
-the Ports checkout documentation for port-specific setup and qualification.
-
-The desktop renderer now defaults to Vulkan. Install the graphics driver’s Vulkan runtime, or launch `gamepkg-gui.exe --renderer opengl` to choose OpenGL explicitly. Other source engines on Windows use the separate **Build Wasm** and **Play Wasm** controls with the matching Linux compiler configured above. HTTPS and TCP/UDP APIs are host-mediated for Wasm gameplay as well.
+The x86-64 Windows artifact for this release was cross-compiled and checked
+with Wine. Native Windows hardware gameplay is a separate qualification step.
+See the GamePKG Ports repository for each game's prerequisites and verified
+status.
