@@ -163,6 +163,11 @@ fn rust_runtime(symbol: &str) -> bool {
             | "core::slice::sort::stable::drift::sqrt_approx"
             | "core::slice::memchr::memchr_aligned"
             | "core::slice::memchr::memrchr"
+            // In-memory UTF-8 validation behind the reviewed text helpers.
+            | "core::str::converts::from_utf8"
+            // Formatting primitives reached by dead monomorphizations that
+            // multi-CGU codegen still emits; they write into a caller buffer.
+            | "core::fmt::Formatter::pad"
             | "core::unicode::unicode_data::white_space::WHITESPACE_MAP"
             | "core::unicode::unicode_data::cc::lookup"
             | "core::panicking::panic_bounds_check"
@@ -952,6 +957,7 @@ mod tests {
                 "gamepkg_local_call",
                 "gamepkg_port_utf8_validate",
                 "_gamepkg_port_utf8_validate",
+                "_ZN4core3str8converts9from_utf817h6773281adc79a5aeE",
             ],
             [],
         )
@@ -978,7 +984,6 @@ mod tests {
             "gamepkg_port_utf8_validate_extra",
             "gamepkg_port_utf8_validate@8",
             "__imp_gamepkg_port_utf8_validate",
-            "_ZN4core3str8converts9from_utf817h6773281adc79a5aeE",
             "memcpy extra",
             "SDL",
         ] {
