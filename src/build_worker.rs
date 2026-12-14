@@ -202,24 +202,8 @@ fn copy_outputs_inner(
 
 #[cfg(target_os = "linux")]
 fn publish_output(source: &Path, destination: &Path) -> Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
-    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
-    // Both C strings live through the call; the kernel publishes without replacing any target.
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            source.as_ptr(),
-            libc::AT_FDCWD,
-            destination.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result != 0 {
-        return Err(std::io::Error::last_os_error())
-            .context("unable to publish compiler output without replacing an existing target");
-    }
-    Ok(())
+    crate::exclusive::move_exclusive(source, destination)
+        .context("unable to publish compiler output without replacing an existing target")
 }
 #[cfg(not(target_os = "linux"))]
 fn publish_output(_: &Path, _: &Path) -> Result<()> {

@@ -4,24 +4,9 @@ use std::{io, path::Path};
 
 #[cfg(target_os = "linux")]
 pub(super) fn publish(staging: &Path, target: &Path) -> io::Result<()> {
-    use std::os::unix::ffi::OsStrExt;
-    let source = std::ffi::CString::new(staging.as_os_str().as_bytes())?;
-    let target = std::ffi::CString::new(target.as_os_str().as_bytes())?;
-    // Both terminated paths remain alive; flags request atomic no-replace.
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            source.as_ptr(),
-            libc::AT_FDCWD,
-            target.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    // Atomic no-replace rename, with a claim-and-move fallback for stacked
+    // filesystems that reject renameat2 flags.
+    crate::exclusive::move_exclusive(staging, target)
 }
 
 #[cfg(target_os = "macos")]

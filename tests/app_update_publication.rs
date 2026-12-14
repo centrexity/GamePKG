@@ -1,5 +1,7 @@
 //! Uses the actual platform publication primitive; also compiles as a standalone
 //! Windows test harness for API checks without pulling in the app or a GUI.
+#[path = "../src/exclusive.rs"]
+mod exclusive;
 #[path = "../src/app_updates/publication.rs"]
 mod publication;
 use std::{
