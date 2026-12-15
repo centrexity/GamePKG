@@ -1,6 +1,6 @@
 [package]
 name = "gamepkg"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -10,7 +10,7 @@ default-run = "gamepkg"
 
 [features]
 default = []
-gui = ["dep:egui-winit", "dep:eframe", "dep:gilrs", "dep:rfd", "dep:pollster", "dep:wgpu-types", "audio"]
+gui = ["dep:egui-winit", "dep:eframe", "dep:gilrs", "dep:rfd", "dep:pollster", "audio"]
 audio = ["dep:cpal"]
 
 [profile.release]
@@ -45,7 +45,7 @@ wasmtime = { version = "36.0.20", default-features = false, features = ["craneli
 image = { package = "gamepkg-image-compat", path = "compat/image" }
 font = { package = "gamepkg-font-compat", path = "compat/font" }
 eframe = { version = "0.31", optional = true, default-features = false, features = ["default_fonts", "glow", "wgpu", "x11", "wayland"] }
-wgpu-types = { version = "=24.0.0", optional = true, features = ["serde"] }
+wgpu-types = { version = "=24.0.0", features = ["serde"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }

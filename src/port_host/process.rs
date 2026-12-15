@@ -113,7 +113,7 @@ pub fn require_windows_compatibility(manifest: &crate::manifest::Manifest) -> Re
     );
     #[cfg(windows)]
     ensure!(
-        manifest.native_graphics.is_none() || gamepkg_native_windows_runner::supports_amd64_tools(),
+        !manifest.has_native_graphics() || gamepkg_native_windows_runner::supports_amd64_tools(),
         "Windows indexed Slang requires AMD64 Windows; x86 GamePKG is supported under WOW64"
     );
     Ok(())

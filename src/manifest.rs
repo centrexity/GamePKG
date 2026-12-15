@@ -33,6 +33,8 @@ pub struct Manifest {
     pub native_services: bool,
     #[serde(default, skip_serializing_if = "NativeServiceEntry::is_game_main")]
     pub native_service_entry: NativeServiceEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_runtime: Option<crate::native_config::NativeRuntime>,
     #[serde(default = "default_runtime_profile")]
     pub runtime_profile: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,7 +149,7 @@ impl NativeServiceEntry {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shader {
     pub source: String,
@@ -292,6 +294,13 @@ impl Manifest {
             .unwrap_or(crate::saves::MAX_SAVE as u64)
     }
 
+    pub fn has_native_graphics(&self) -> bool {
+        self.native_graphics.is_some()
+            || self
+                .native_runtime
+                .as_ref()
+                .is_some_and(|c| c.graphics.is_some())
+    }
     pub fn uses_service_runtime(&self) -> bool {
         self.native_services
     }
@@ -452,6 +461,9 @@ impl Manifest {
                 "native_service_entry requires native_services"
             );
         }
+        if let Some(config) = &m.native_runtime {
+            config.validate(&m)?;
+        }
         match m.native_graphics {
             Some(NativeGraphics::VertexColorV1) => anyhow::ensure!(
                 m.uses_service_runtime()
@@ -513,7 +525,7 @@ impl Manifest {
                 );
             }
             None if m.uses_service_runtime() => anyhow::ensure!(
-                m.shaders.is_empty(),
+                m.shaders.is_empty() || m.native_runtime.as_ref().is_some_and(|c| c.graphics.is_some()),
                 "native service Slang shaders require a supported native_graphics profile"
             ),
             None => {}

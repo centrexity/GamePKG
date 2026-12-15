@@ -1,48 +1,5 @@
 use super::*;
-/// Host-verified state variants, never arbitrary game shader/pipeline input.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RasterState {
-    pub topology: wgpu::PrimitiveTopology,
-    pub front_face: wgpu::FrontFace,
-    pub color_writes: wgpu::ColorWrites,
-    pub depth_format: wgpu::TextureFormat,
-    pub bias: wgpu::DepthBiasState,
-    pub stencil: wgpu::StencilState,
-}
-impl Default for RasterState {
-    fn default() -> Self {
-        Self {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            front_face: wgpu::FrontFace::Ccw,
-            color_writes: wgpu::ColorWrites::ALL,
-            depth_format: wgpu::TextureFormat::Depth32Float,
-            bias: Default::default(),
-            stencil: Default::default(),
-        }
-    }
-}
-impl RasterState {
-    pub(super) fn validate(&self) -> bool {
-        matches!(
-            self.topology,
-            wgpu::PrimitiveTopology::PointList
-                | wgpu::PrimitiveTopology::LineList
-                | wgpu::PrimitiveTopology::TriangleList
-        ) && matches!(
-            self.depth_format,
-            wgpu::TextureFormat::Depth32Float
-                | wgpu::TextureFormat::Depth24PlusStencil8
-                | wgpu::TextureFormat::Depth32FloatStencil8
-        ) && self.color_writes.bits() <= 15
-            && self.stencil.read_mask <= 255
-            && self.stencil.write_mask <= 255
-            && self.bias.slope_scale.is_finite()
-            && self.bias.clamp.is_finite()
-            && (self.depth_format.has_stencil_aspect()
-                || self.stencil == wgpu::StencilState::default())
-    }
-}
+pub use crate::native_config::RasterState;
 
 pub(super) struct Depth {
     pub gpu: wgpu::Texture,

@@ -12,8 +12,10 @@ mod textured;
 mod variants;
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 mod verified;
+pub use crate::native_config::UniformPolicy;
 use retained::{Target, Visibility};
 pub use state::RasterState;
+use state::{Depth, Readback};
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub use textured::{
     textured_v1_recipe, textured_v1_shaders, textured_v2_recipe, textured_v2_shaders,
@@ -21,17 +23,6 @@ pub use textured::{
 };
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub use verified::{PipelineRecipe, VerifiedPipelines};
-/// Structured data admitted for a particular signed, verified shader template.
-/// This validates representation, not NV2A execution/translation or fidelity.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub enum UniformPolicy {
-    #[default]
-    Opaque,
-    Nv2aV1 {
-        cube: [bool; 4],
-    },
-}
-use state::{Depth, Readback};
 
 const MAX_GPU_HANDLES: usize = 4096;
 
@@ -58,52 +49,14 @@ pub struct Pipeline {
 }
 impl Pipeline {
     fn validate_layout(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(self.raster.validate(), "invalid verified raster state");
-        if let UniformPolicy::Nv2aV1 { cube } = &self.uniform_policy {
-            anyhow::ensure!(
-                self.uniform_bytes == crate::shaders::nv2a::BYTES as u64
-                    && self.stride == 256
-                    && self.attributes.len() == 16
-                    && self
-                        .attributes
-                        .iter()
-                        .enumerate()
-                        .all(|(i, a)| a.offset == i as u64 * 16
-                            && a.shader_location == i as u32
-                            && a.format == wgpu::VertexFormat::Float32x4)
-                    && self.textures.len() == 4
-                    && self.textures.iter().zip(cube).all(|(d, c)| *d
-                        == if *c {
-                            wgpu::TextureViewDimension::Cube
-                        } else {
-                            wgpu::TextureViewDimension::D2
-                        }),
-                "NVI1 requires its exact verified layout"
-            );
-        }
-        anyhow::ensure!(
-            self.stride > 0
-                && self.stride <= 256
-                && self.stride.is_multiple_of(4)
-                && self.uniform_bytes > 0
-                && self.uniform_bytes <= 65536
-                && self.uniform_bytes.is_multiple_of(16)
-                && self.textures.len() <= 8,
-            "invalid host pipeline layout"
-        );
-        anyhow::ensure!(
-            self.attributes.len() <= 16
-                && self.attributes.iter().all(|a| a
-                    .offset
-                    .checked_add(a.format.size())
-                    .is_some_and(|end| end <= self.stride))
-                && self.textures.iter().all(|d| matches!(
-                    d,
-                    wgpu::TextureViewDimension::D2 | wgpu::TextureViewDimension::Cube
-                )),
-            "invalid host attributes/textures"
-        );
-        Ok(())
+        crate::native_config::validate_layout(
+            self.stride,
+            &self.attributes,
+            self.uniform_bytes,
+            &self.textures,
+            &self.raster,
+            &self.uniform_policy,
+        )
     }
 
     pub fn identity_with_samples(&self, samples: u32) -> String {

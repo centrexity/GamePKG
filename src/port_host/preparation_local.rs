@@ -38,7 +38,7 @@ fn build_with_optimization(
 ) -> Result<Artifact> {
     if plan.target.windows() {
         ensure!(
-            sources.manifest().native_graphics.is_some() == pipelines.is_some(),
+            sources.manifest().has_native_graphics() == pipelines.is_some(),
             "Windows native pipelines must match the signed graphics profile"
         );
     }
@@ -113,7 +113,7 @@ fn link_runtime(
     let task_limit = 32;
     let task_stack = 1024 * 1024;
     let process_memory = crate::port_host::local_runtime::Runtime::required_budget(
-        plan.layout.windows(),
+        &plan.windows(),
         task_limit,
         task_stack,
     )

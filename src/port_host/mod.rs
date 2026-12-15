@@ -117,6 +117,7 @@ pub fn build_identity() -> String {
         include_str!("../files.rs"),
         include_str!("../archive.rs"),
         include_str!("../manifest.rs"),
+        include_str!("../native_config.rs"),
         include_str!("../game_data.rs"),
         include_str!("../../engines/native-services/windows-runner/src/lib.rs"),
         include_str!("../../engines/native-services/windows-runner/src/rom_grants.rs"),

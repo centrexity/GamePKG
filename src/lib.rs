@@ -18,6 +18,7 @@ pub mod manifest;
 pub mod memory_budget;
 #[doc(hidden)]
 pub mod music;
+pub mod native_config;
 pub mod pack;
 mod portability;
 pub mod source;

@@ -152,6 +152,8 @@ pub struct Plan {
     entry: String,
     tasks: Vec<String>,
     layout: LocalLayout,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    memory_regions: Vec<u64>,
     optimize: bool,
     optimized_runtime: bool,
     codegen_units: u32,
@@ -164,6 +166,8 @@ struct RawPlan {
     entry: String,
     tasks: Vec<String>,
     layout: LocalLayout,
+    #[serde(default)]
+    memory_regions: Vec<u64>,
     optimize: bool,
     #[serde(default)]
     optimized_runtime: bool,
@@ -186,6 +190,7 @@ impl TryFrom<RawPlan> for Plan {
     type Error = anyhow::Error;
     fn try_from(raw: RawPlan) -> Result<Self> {
         Self::new(raw.target, &raw.entry, raw.tasks, raw.layout, raw.optimize)?
+            .with_memory_regions(raw.memory_regions)?
             .with_optimized_runtime(raw.optimized_runtime)
             .with_codegen_units(raw.codegen_units)?
             .with_compiler_memory_bytes(raw.compiler_memory_bytes)
@@ -200,15 +205,16 @@ impl Plan {
         layout: LocalLayout,
         optimize: bool,
     ) -> Result<Self> {
-        let name = |s: &str| {
-            !s.is_empty()
-                && s.len() <= 128
-                && s.as_bytes()[0].is_ascii_alphabetic()
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                && !s.starts_with("__gamepkg")
-        };
+        let name = crate::native_config::valid_worker;
         ensure!(
-            name(entry) && tasks.len() <= 256 && tasks.iter().all(|s| name(s)),
+            name(entry)
+                && tasks.len() <= 256
+                && tasks.iter().all(|s| name(s) && s != entry)
+                && tasks
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    == tasks.len(),
             "invalid reviewed entry table"
         );
         ensure!(
@@ -226,11 +232,37 @@ impl Plan {
             entry: entry.into(),
             tasks,
             layout,
+            memory_regions: Vec::new(),
             optimize,
             optimized_runtime: false,
             codegen_units: DEFAULT_CODEGEN_UNITS,
             compiler_memory_bytes: compiler_memory_default(),
         })
+    }
+    /// Bounded, address-free signed buffer requests. Fixed layouts cannot be combined.
+    pub fn with_memory_regions(mut self, regions: Vec<u64>) -> Result<Self> {
+        if !regions.is_empty() {
+            ensure!(
+                self.layout == LocalLayout::None,
+                "cannot combine native memory layouts"
+            );
+            crate::native_config::validate_regions(&regions)?;
+        }
+        self.memory_regions = regions;
+        Ok(self)
+    }
+    fn windows(&self) -> Vec<super::local_runtime::Window> {
+        if self.memory_regions.is_empty() {
+            self.layout.windows().to_vec()
+        } else {
+            self.memory_regions
+                .iter()
+                .map(|bytes| super::local_runtime::Window {
+                    address: 0,
+                    bytes: *bytes,
+                })
+                .collect()
+        }
     }
     pub fn with_optimized_runtime(mut self, enabled: bool) -> Self {
         self.optimized_runtime = enabled;
@@ -1557,7 +1589,6 @@ fn main(){{
 
 fn runtime_bindings(plan: &Plan) -> (String, String, String) {
     let windows = plan
-        .layout
         .windows()
         .iter()
         .map(|window| {

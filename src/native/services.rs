@@ -33,7 +33,21 @@ fn plan(manifest: &Manifest) -> Result<Plan> {
     let target = Target::Windows64;
     #[cfg(all(windows, target_arch = "x86"))]
     let target = Target::Windows32;
-    Plan::new(target, entry, vec![], LocalLayout::None, true)
+    if let Some(config) = &manifest.native_runtime {
+        config.validate(manifest)?;
+    }
+    let workers = manifest
+        .native_runtime
+        .as_ref()
+        .map(|c| c.workers.clone())
+        .unwrap_or_default();
+    let regions = manifest
+        .native_runtime
+        .as_ref()
+        .and_then(|c| c.memory.as_ref())
+        .map(|m| m.regions.clone())
+        .unwrap_or_default();
+    Plan::new(target, entry, workers, LocalLayout::None, true)?.with_memory_regions(regions)
 }
 
 fn key(root: &Path, create: bool) -> Result<SigningKey> {
@@ -72,6 +86,41 @@ fn prepare_graphics(
             .cloned()
             .context("missing native Slang stage")
     };
+    if let Some(graphics) = manifest
+        .native_runtime
+        .as_ref()
+        .and_then(|c| c.graphics.as_ref())
+    {
+        graphics.validate(&manifest.shaders)?;
+        let recipes = graphics
+            .pipelines
+            .iter()
+            .map(|p| PipelineRecipe {
+                vertex: p.vertex.clone(),
+                fragment: p.fragment.clone(),
+                source_hashes: None,
+                stride: p.stride,
+                attributes: p.attributes.clone(),
+                uniform_bytes: p.uniform_bytes,
+                textures: p.textures.clone(),
+                blend: p.blend,
+                cull: p.cull,
+                depth_write: p.depth_write,
+                depth_compare: p.depth_compare,
+                raster: p.raster.clone(),
+                uniform_policy: p.uniform_policy.clone(),
+            })
+            .collect();
+        return VerifiedPipelines::prepare(
+            root,
+            sources,
+            package,
+            settings,
+            recipes,
+            graphics.samples,
+        )
+        .map(Some);
+    }
     let recipe = match manifest.native_graphics {
         Some(NativeGraphics::VertexColorV1) => PipelineRecipe {
             vertex: stage("vertex")?,
@@ -138,7 +187,7 @@ pub(super) fn build(root: &Path, id: &str, optimized: bool) -> Result<()> {
     };
     let path = super::cache_path_for_identity(root, &identity, sources.manifest());
     let plan = plan(sources.manifest())?.with_optimized_runtime(optimized);
-    let pipelines = if sources.manifest().native_graphics.is_some() {
+    let pipelines = if sources.manifest().has_native_graphics() {
         prepare_graphics(root, &sources, &package, &crate::settings::load()?)?
     } else {
         None
@@ -179,6 +228,12 @@ fn receipt_policy_matches(
     identity: &VerifiedIdentity,
     shader_preparation: &[String],
 ) -> Result<bool> {
+    let pipeline_count = manifest
+        .native_runtime
+        .as_ref()
+        .and_then(|c| c.graphics.as_ref())
+        .map(|g| g.pipelines.len())
+        .unwrap_or(usize::from(manifest.native_graphics.is_some()));
     Ok(receipt.format == preparation::RECEIPT_FORMAT
         && receipt.source.is_well_formed()
         && receipt.source.scanner_policy == crate::source::SCAN_POLICY
@@ -190,7 +245,8 @@ fn receipt_policy_matches(
         && receipt.game.policy == crate::build_policy::REVISION
         && receipt.plan == plan(manifest)?.with_optimized_runtime(receipt.plan.optimized_runtime())
         && receipt.bootstrap == Bootstrap::InProcess
-        && receipt.game.shaders.len() == shader_preparation.len()
+        && receipt.game.shaders.len() == pipeline_count
+        && shader_preparation.len() == usize::from(pipeline_count > 0)
         && receipt.shader_preparation.as_slice() == shader_preparation)
 }
 
@@ -216,7 +272,7 @@ fn verified_executable(
         receipt.format == preparation::RECEIPT_FORMAT,
         "native build receipt is stale; rebuild from verified source"
     );
-    let shader_preparation = if manifest.native_graphics.is_some() {
+    let shader_preparation = if manifest.has_native_graphics() {
         let loaded;
         let settings = match settings {
             Some(settings) => settings,
@@ -851,6 +907,150 @@ mod linux_tests {
         write(&package, &bytes).unwrap();
         let verified = crate::registry::installed_authenticated(root, id).unwrap();
         assert!(prepared_authenticated(root, verified, None).is_err());
+    }
+
+    #[test]
+    fn native_configuration_receipt_rejects_changed_memory_or_workers() {
+        let mut manifest = crate::native_config::tests::fixture();
+        let identity = VerifiedIdentity {
+            tree_identity: "aa".repeat(32),
+            archive_digest: "bb".repeat(32),
+        };
+        let mut receipt = fake_receipt(&manifest, &identity, b"fixture");
+        receipt.game.shaders = vec!["aa".repeat(32), "bb".repeat(32)];
+        receipt.shader_preparation = vec!["cc".repeat(32)];
+        let preparation = receipt.shader_preparation.clone();
+        assert!(receipt_policy_matches(&receipt, &manifest, &identity, &preparation).unwrap());
+        let mut incomplete = receipt.clone();
+        incomplete.game.shaders.pop();
+        assert!(!receipt_policy_matches(&incomplete, &manifest, &identity, &preparation).unwrap());
+        manifest.native_runtime.as_mut().unwrap().workers = vec!["different_worker".into()];
+        assert!(!receipt_policy_matches(&receipt, &manifest, &identity, &preparation).unwrap());
+        manifest.native_runtime.as_mut().unwrap().workers = vec!["reviewed_worker".into()];
+        manifest
+            .native_runtime
+            .as_mut()
+            .unwrap()
+            .memory
+            .as_mut()
+            .unwrap()
+            .regions
+            .reverse();
+        assert!(!receipt_policy_matches(&receipt, &manifest, &identity, &preparation).unwrap());
+    }
+
+    #[test]
+    #[ignore = "builds signed native source and runs real confined RAM/workers/multiple Vulkan pipelines"]
+    fn signed_native_configuration_build_and_play() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("library");
+        let recipe = temp.path().join("recipe");
+        fs::create_dir_all(recipe.join("source/src")).unwrap();
+        fs::create_dir(recipe.join("shaders")).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal");
+        for file in [
+            "CREDITS.md",
+            "LICENSE",
+            "NOTICE",
+            "thumbnail.png",
+            "source/Cargo.toml",
+            "source/Cargo.lock",
+        ] {
+            fs::copy(fixture.join(file), recipe.join(file)).unwrap();
+        }
+        let mut manifest = crate::native_config::tests::fixture();
+        manifest.id = "com.gamepkg.native-configuration-test".into();
+        manifest
+            .native_runtime
+            .as_mut()
+            .unwrap()
+            .graphics
+            .as_mut()
+            .unwrap()
+            .pipelines[1]
+            .depth_write = false;
+        fs::write(
+            recipe.join("manifest.toml"),
+            toml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            recipe.join("shaders/scene.slang"),
+            include_bytes!("../../tests/fixtures/windows_native_indexed.slang"),
+        )
+        .unwrap();
+        let game = include_str!("../../tests/fixtures/windows_native_indexed.rs")
+            .replace(
+                "let _ = show();",
+                "if configuration_probe().is_ok() { let _ = show(); }",
+            )
+            .replace("pipeline: 0,", "pipeline: 1,");
+        fs::write(
+            recipe.join("source/src/lib.rs"),
+            format!(
+                "{}\n{}",
+                include_str!("../../tests/fixtures/native_configuration_probe.rs"),
+                game
+            ),
+        )
+        .unwrap();
+        let package = temp.path().join("fixture.gamepkg");
+        crate::pack::pack(&recipe, &package, &[96; 32]).unwrap();
+        crate::registry::install(&root, &package, true).unwrap();
+        crate::source::scan_probe::reset();
+        crate::native::compile(&root, &manifest.id).unwrap();
+        assert!(crate::source::scan_probe::count() > 0);
+        let settings = crate::settings::Settings {
+            memory_ceiling_mib: 512,
+            mute_audio: true,
+            ..Default::default()
+        };
+        let verified = crate::registry::installed_authenticated(&root, &manifest.id).unwrap();
+        let (_, _, _, _, receipt, _) =
+            prepared_authenticated(&root, verified, Some(&settings)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&receipt.plan).unwrap()["memory_regions"],
+            serde_json::json!([65536, 131072])
+        );
+        assert_eq!(
+            serde_json::to_value(&receipt.plan).unwrap()["tasks"],
+            serde_json::json!(["reviewed_worker"])
+        );
+        assert_eq!(receipt.game.shaders.len(), 2);
+        assert_ne!(receipt.game.shaders[0], receipt.game.shaders[1]);
+        assert_eq!(receipt.shader_preparation.len(), 1);
+        if let Some(directory) = std::env::var_os("GAMEPKG_CONFIGURATION_EVIDENCE") {
+            let directory = PathBuf::from(directory);
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(
+                directory.join("receipt.json"),
+                serde_json::to_vec_pretty(&receipt).unwrap(),
+            )
+            .unwrap();
+            fs::write(
+                directory.join("manifest.toml"),
+                toml::to_string(&manifest).unwrap(),
+            )
+            .unwrap();
+            fs::write(
+                directory.join("sdk.txt"),
+                crate::port_host::build_identity(),
+            )
+            .unwrap();
+        }
+        let verified = crate::registry::installed_authenticated(&root, &manifest.id).unwrap();
+        play_entry_authenticated(
+            &root,
+            verified,
+            &[],
+            &settings,
+            Default::default(),
+            Default::default(),
+            None,
+            true,
+        )
+        .unwrap();
+        println!("PASS signed normal Build/Play: exact RAM windows, commit/write/read, worker spawn/join result 42, two distinct verified pipelines, actual confined Vulkan presentation");
     }
 
     #[test]

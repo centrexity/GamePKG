@@ -15,6 +15,16 @@ Record `port_host::build_identity()` in native build receipts alongside the host
 binary/compiler/target identities; it covers the service and generated binding
 sources so a changed SDK cannot reuse a stale source kit.
 
+## Signed native runtime configuration
+
+GamePKG 0.4.3 normal Build/Play supports signed, address-free memory regions,
+reviewed worker entry tables and finite verified graphics pipeline recipes via
+`native_runtime`. See [NATIVE_CONFIGURATION.md](NATIVE_CONFIGURATION.md) for the
+manifest contract, bounds, receipt binding and actual launcher verification.
+Game-specific address maps and system translation stay in the port. Complete
+source/object checks, publisher signatures, signed limits and confinement remain
+required; this configuration does not admit legacy engines.
+
 ## Native 2D service entry (retired)
 
 The audited 2D compatibility entry, selected with `native_service_entry =
