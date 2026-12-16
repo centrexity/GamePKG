@@ -1563,6 +1563,24 @@ fn main(){{
             .into(),
         ]);
     }
+    // rustc places explicit link-arg objects after its standard libraries.
+    // With --as-needed, libm must be repeated after the sealed game objects
+    // so compiler math references introduced by those objects are resolved.
+    if !plan.target.windows() {
+        link.extend(["-C".into(), "link-arg=-lm".into()]);
+    } else {
+        // MinGW import/static support archives also precede link-arg objects.
+        // Rescan the fixed compiler-support group after those audited inputs.
+        for library in [
+            "-Wl,--start-group",
+            "-lmingwex",
+            "-lmsvcrt",
+            "-lgcc",
+            "-Wl,--end-group",
+        ] {
+            link.extend(["-C".into(), format!("link-arg={library}").into()]);
+        }
+    }
     run(
         &tools,
         runtime.path(),

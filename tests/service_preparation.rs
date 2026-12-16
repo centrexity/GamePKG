@@ -1795,3 +1795,85 @@ fn local_service_runtime_imports_do_not_bypass_the_game_object_audit() {
         assert!(gamepkg::port_host::audit::check_symbols([], [symbol]).is_err());
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires reviewed Linux/Windows native cross-toolchains"]
+fn audited_game_math_links_after_compiler_support_libraries() {
+    let root = tempfile::tempdir().unwrap();
+    let mut files = helper::fixture("examples/minimal");
+    let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
+    manifest.native_services = true;
+    manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
+    files.insert(
+        "manifest.toml".into(),
+        toml::to_string(&manifest).unwrap().into_bytes(),
+    );
+    let mode = std::env::var("GAMEPKG_TEST_MATH_LINK_MODE").unwrap_or_else(|_| "private".into());
+    assert!(["private", "in-process", "optimized"].contains(&mode.as_str()));
+    let selected = std::env::var("GAMEPKG_TEST_MATH_LINK_TARGET").ok();
+    files.insert(
+        "source/src/lib.rs".into(),
+        br#"
+pub fn math_worker(input:u64)->u64 {
+    let value=f64::from_bits(input);
+    (value.atan2(value+1.0)+value.log2()).to_bits()
+}
+pub fn game_main() {}
+"#
+        .to_vec(),
+    );
+    let package = helper::sign(&files, root.path());
+    let checked =
+        CheckedSources::verify(&mut gamepkg::archive::Package::open(&package).unwrap()).unwrap();
+    let mut compiled = 0;
+    for target in [
+        Target::Linux64,
+        Target::Linux32,
+        Target::Windows64,
+        Target::Windows32,
+    ] {
+        if selected
+            .as_ref()
+            .is_some_and(|value| value != target.triple())
+        {
+            continue;
+        }
+        if mode != "private" && target == Target::Linux32 {
+            continue;
+        }
+        let plan = Plan::new(
+            target,
+            "game_main",
+            vec!["math_worker".into()],
+            LocalLayout::None,
+            true,
+        )
+        .unwrap()
+        .with_optimized_runtime(mode == "optimized");
+        let artifact = match mode.as_str() {
+            #[cfg(feature = "gui")]
+            "in-process" => preparation::build_in_process(root.path(), &checked, &plan, None),
+            #[cfg(feature = "gui")]
+            "optimized" => {
+                preparation::build_in_process_optimized(root.path(), &checked, &plan, None)
+            }
+            #[cfg(not(feature = "gui"))]
+            "in-process" | "optimized" => panic!("in-process regression requires --features gui"),
+            _ => preparation::build(root.path(), &checked, &plan, vec![], vec![]),
+        }
+        .unwrap();
+        assert!(artifact.executable().unwrap().is_file());
+        compiled += 1;
+        let receipt = artifact.receipt();
+        assert!(!receipt.raw_objects.is_empty());
+        assert_eq!(receipt.optimized_objects.len(), 1);
+        // Receipts normalize transient object paths; the SDK identity binds
+        // the trusted builder's target-specific late-library policy.
+        assert_eq!(receipt.game.sdk, gamepkg::port_host::build_identity());
+        println!(
+            "PASS {mode}/{target:?}: signed math source, both object audits and trusted final link"
+        );
+    }
+    assert!(compiled > 0, "selected no supported math-link targets");
+}

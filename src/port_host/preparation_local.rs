@@ -273,6 +273,21 @@ fn local_runtime(budget: u64) -> local::runtime::Result<local::runtime::Runtime>
             .arg("-C")
             .arg(format!("link-arg={}", link_path(&object)?.display()));
     }
+    // Keep Linux compiler math support after the audited object inputs, for
+    // the same --as-needed ordering used by the private bootstrap linker.
+    if !plan.target.windows() {
+        command.args(["-C", "link-arg=-lm"]);
+    } else {
+        for library in [
+            "-Wl,--start-group",
+            "-lmingwex",
+            "-lmsvcrt",
+            "-lgcc",
+            "-Wl,--end-group",
+        ] {
+            command.arg("-C").arg(format!("link-arg={library}"));
+        }
+    }
     // A cold Windows SDK verifies the vendored crates and builds the entire
     // trusted runtime in a fresh directory. The audited game compilation has
     // its own deadline and has already finished.
