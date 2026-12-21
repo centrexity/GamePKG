@@ -10,10 +10,12 @@ from app_identity import verify_pair
 
 parser = argparse.ArgumentParser()
 parser.add_argument('binary_directory', type=Path)
+parser.add_argument('--system', choices=['Linux', 'Windows'])
+parser.add_argument('--runner', nargs='+')
 args = parser.parse_args()
-identity = verify_pair(args.binary_directory)
+identity = verify_pair(args.binary_directory, system=args.system, runner=args.runner)
 print('Relocated CLI and GUI share the same native build recipe:', identity['identity']['native_sdk'])
-suffix = '.exe' if os.name == 'nt' else ''
+suffix = '.exe' if args.system == 'Windows' or os.name == 'nt' else ''
 with tempfile.TemporaryDirectory(prefix='gamepkg-relocated-decoder-') as temporary:
     root = Path(temporary)
     environment = dict(os.environ,
@@ -25,7 +27,7 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-relocated-decoder-') as tempora
     for name, option in [('gamepkg', 'check-bundled-audio'), ('gamepkg-gui', '--check-bundled-audio')]:
         binary = root/(name+suffix)
         shutil.copy2(args.binary_directory/(name+suffix), binary)
-        result = subprocess.run([str(binary), option], cwd=root, env=environment,
+        result = subprocess.run([*(args.runner or []), str(binary), option], cwd=root, env=environment,
                                 capture_output=True, text=True, timeout=30)
         assert result.returncode == 0, result.stderr
         record = json.loads(result.stdout)

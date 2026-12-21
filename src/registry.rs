@@ -428,11 +428,35 @@ fn inspect_library_with_policy(root: &Path, scan_source: bool) -> Result<Library
         verified: BTreeMap::new(),
         rejected: Vec::new(),
     };
+    for_each_installed(root, scan_source, |name, result| {
+        match result {
+            Ok((m, identity)) => {
+                if let Some(identity) = identity {
+                    report.verified.insert(m.id.clone(), identity);
+                }
+                report.games.push(m);
+            }
+            Err(error) => report.rejected.push((name, format!("{error:#}"))),
+        }
+        true
+    })?;
+    report.games.sort_by(|a, b| a.id.cmp(&b.id));
+    report.rejected.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(report)
+}
+/// A streaming inspection lets desktop callers display each independently
+/// verified package without waiting for unrelated archives.
+pub(crate) fn for_each_installed(
+    root: &Path,
+    scan_source: bool,
+    mut visit: impl FnMut(String, Result<(Manifest, Option<VerifiedIdentity>)>) -> bool,
+) -> Result<()> {
     if !root.exists() {
-        return Ok(report);
+        return Ok(());
     }
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
+    let mut entries = fs::read_dir(root)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_unstable_by_key(|entry| entry.file_name());
+    for entry in entries {
         if entry.path().extension().is_none_or(|x| x != "gamepkg") {
             continue;
         }
@@ -456,23 +480,13 @@ fn inspect_library_with_policy(root: &Path, scan_source: bool) -> Result<Library
             }
             Ok((manifest, identity))
         })();
-        match result {
-            Ok((m, identity)) => {
-                if let Some(identity) = identity {
-                    report.verified.insert(m.id.clone(), identity);
-                }
-                report.games.push(m);
-            }
-            Err(error) => report.rejected.push((
-                entry.file_name().to_string_lossy().into_owned(),
-                format!("{error:#}"),
-            )),
+        if !visit(entry.file_name().to_string_lossy().into_owned(), result) {
+            break;
         }
     }
-    report.games.sort_by(|a, b| a.id.cmp(&b.id));
-    report.rejected.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(report)
+    Ok(())
 }
+
 /// Verify one installed game without letting unrelated damaged files block it.
 pub fn installed_manifest(root: &Path, id: &str) -> Result<Manifest> {
     installed_manifest_with_policy(root, id, true)

@@ -312,128 +312,107 @@ impl App {
         self.library_scanner.pending()
     }
     fn poll_library(&mut self, ctx: &egui::Context) {
-        if let Some(snapshot) = self.library_scanner.poll() {
-            match snapshot.sources {
-                Ok(lists) => self.catalog_sources = lists,
-                Err(error) => {
-                    self.catalog_sources.clear();
-                    self.status = format!("Unable to read saved lists: {error}");
+        // Bound texture uploads and result processing per video frame.
+        for _ in 0..8 {
+            let Some(update) = self.library_scanner.poll() else {
+                return;
+            };
+            match update {
+                library::Update::Catalog { sources, entries } => {
+                    match sources {
+                        Ok(lists) => self.catalog_sources = lists,
+                        Err(error) => {
+                            self.catalog_sources.clear();
+                            self.status = format!("Unable to read saved lists: {error}");
+                        }
+                    }
+                    match entries {
+                        Ok(entries) => self.catalog = entries,
+                        Err(error) => {
+                            self.catalog.clear();
+                            self.status = format!("Unable to read catalog: {error}");
+                        }
+                    }
+                    self.installed.clear();
+                    self.rejected.clear();
+                    self.icons.clear();
+                    self.package_notices.clear();
+                    self.built.clear();
+                    self.rom_paths.clear();
+                    self.data_paths.clear();
+                    self.history.clear();
+                    self.usage.clear();
+                    self.library_space = None;
                 }
-            }
-            match snapshot.catalog {
-                Ok(entries) => self.catalog = entries,
-                Err(error) => {
-                    self.catalog.clear();
-                    self.status = format!("Unable to read catalog: {error}");
+                library::Update::Game(game) => {
+                    let library::Game {
+                        manifest,
+                        network,
+                        history,
+                        data,
+                        roms,
+                        built,
+                        notice,
+                        icon,
+                        errors,
+                    } = *game;
+                    let id = manifest.id.clone();
+                    if let Some((scope, selection)) = network {
+                        self.network_drafts
+                            .entry(scope)
+                            .or_default()
+                            .loaded(selection);
+                    }
+                    if let Some(record) = history {
+                        self.history.insert(id.clone(), record);
+                    }
+                    if let Some(path) = data {
+                        self.data_paths.insert(id.clone(), path);
+                    }
+                    if let Some(paths) = roms {
+                        self.rom_paths.insert(id.clone(), paths);
+                    }
+                    if built {
+                        self.built.insert(id.clone());
+                    }
+                    if let Some(text) = notice {
+                        self.package_notices.insert(id.clone(), text);
+                    }
+                    if let Some(icon) = icon {
+                        self.icons.insert(
+                            id.clone(),
+                            ctx.load_texture(id, icon, egui::TextureOptions::LINEAR),
+                        );
+                    }
+                    if !errors.is_empty() {
+                        self.status = errors.join("\n");
+                    }
+                    self.installed.push(manifest);
                 }
-            }
-            match snapshot.inspection {
-                Ok(report) => self.apply_library_report(snapshot.root, report, ctx),
-                Err(error) => {
-                    self.clear_library(Some(format!("Unable to read installed library: {error}")))
+                library::Update::Rejected(name, error) => self.rejected.push((name, error)),
+                library::Update::Done(root, result) => {
+                    if let Err(error) = result {
+                        self.clear_library(Some(format!(
+                            "Unable to read installed library: {error}"
+                        )));
+                    } else {
+                        let scopes: HashSet<String> = self
+                            .installed
+                            .iter()
+                            .filter_map(multiplayer::scope)
+                            .collect();
+                        self.network_drafts.retain(|key, _| scopes.contains(key));
+                        self.storage_scanner.request(
+                            root.clone(),
+                            self.installed.clone(),
+                            ctx.clone(),
+                        );
+                        self.sync_rom_selection(&root);
+                    }
                 }
             }
             ctx.request_repaint();
         }
-    }
-    fn apply_library_report(
-        &mut self,
-        root: PathBuf,
-        report: crate::registry::LibraryInspection,
-        ctx: &egui::Context,
-    ) {
-        self.rejected = report.rejected;
-        let games = report.games;
-        let verified = report.verified;
-        let scopes: HashSet<String> = games.iter().filter_map(multiplayer::scope).collect();
-        self.network_drafts.retain(|key, _| scopes.contains(key));
-        self.icons.clear();
-        self.package_notices.clear();
-        self.built.clear();
-        self.rom_paths.clear();
-        self.data_paths.clear();
-        self.history.clear();
-        self.usage.clear();
-        self.library_space = None;
-        self.storage_scanner
-            .request(root.clone(), games.clone(), ctx.clone());
-        for m in &games {
-            if let Some(scope) = multiplayer::scope(m) {
-                match crate::server_selections::load(&root, m) {
-                    Ok(selection) => self
-                        .network_drafts
-                        .entry(scope)
-                        .or_default()
-                        .loaded(selection),
-                    Err(error) => {
-                        self.status = format!("Unable to read multiplayer settings: {error:#}")
-                    }
-                }
-            }
-            match crate::progress::load(&root, &m.id, &m.creator_key) {
-                Ok(record) => {
-                    self.history.insert(m.id.clone(), record);
-                }
-                Err(e) => self.status = format!("Unable to read play history: {e}"),
-            }
-            if let Ok(Some(path)) = crate::game_data::load(&root, m) {
-                self.data_paths
-                    .insert(m.id.clone(), path.to_string_lossy().into_owned());
-            }
-            if m.requires_rom {
-                match crate::rom_selections::load(&root, m) {
-                    Ok(paths) => {
-                        self.rom_paths.insert(m.id.clone(), paths);
-                    }
-                    Err(error) => {
-                        self.status = format!("Unable to read remembered ROM files: {error:#}")
-                    }
-                }
-            }
-            if let Some(identity) = verified.get(&m.id) {
-                if crate::native::is_built_verified(&root, m, identity).unwrap_or(false) {
-                    self.built.insert(m.id.clone());
-                }
-            }
-            let decoded = (|| -> anyhow::Result<_> {
-                let mut pkg =
-                    crate::archive::Package::open(&root.join(format!("{}.gamepkg", m.id)))?;
-                if let Ok(bytes) = pkg.read("NOTICE") {
-                    if bytes.len() <= 65536 {
-                        if let Ok(text) = String::from_utf8(bytes) {
-                            self.package_notices.insert(m.id.clone(), text);
-                        }
-                    }
-                }
-                let bytes = pkg.read("thumbnail.png")?;
-                let mut reader = image::ImageReader::with_format(
-                    std::io::Cursor::new(bytes),
-                    image::ImageFormat::Png,
-                );
-                let mut limits = image::Limits::default();
-                limits.max_image_width = Some(512);
-                limits.max_image_height = Some(512);
-                limits.max_alloc = Some(4 * 1024 * 1024);
-                reader.limits(limits);
-                let icon = reader.decode()?.to_rgba8();
-                anyhow::ensure!(
-                    icon.width() >= 16 && icon.height() >= 16,
-                    "placeholder thumbnail"
-                );
-                Ok(egui::ColorImage::from_rgba_unmultiplied(
-                    [icon.width() as usize, icon.height() as usize],
-                    icon.as_raw(),
-                ))
-            })();
-            if let Ok(icon) = decoded {
-                self.icons.insert(
-                    m.id.clone(),
-                    ctx.load_texture(&m.id, icon, egui::TextureOptions::LINEAR),
-                );
-            }
-        }
-        self.installed = games;
-        self.sync_rom_selection(&root);
     }
     fn clear_library(&mut self, error: Option<String>) {
         self.library_scanner.invalidate();
@@ -572,7 +551,9 @@ impl eframe::App for App {
                 self.settings_draft.dark_mode,
                 self.settings_draft.ui_scale_percent,
             );
-            self.refresh(ctx);
+            if !self.game_window {
+                self.refresh(ctx);
+            }
         }
         self.poll_app_update_check(ctx);
         if let Some(rx) = &self.result {
@@ -582,14 +563,8 @@ impl eframe::App for App {
                     match result {
                         Ok(Work::NativeBuilt(id)) => {
                             self.refresh(ctx);
-                            self.status = match self.installed.iter().find(|m| m.id == id) {
-                                Some(manifest) => {
-                                    let blockers = self.play_blockers(manifest);
-                                    if blockers.is_empty() { "Native build complete. Ready to play.".into() }
-                                    else { format!("Native build complete. Before playing: {}", blockers.join(" ")) }
-                                }
-                                None => "Build finished, but the game is no longer available in this library.".into(),
-                            };
+                            self.status =
+                                format!("Native build complete for {id}. Checking readiness…");
                         }
                         Ok(Work::AppRelease(release)) => {
                             self.status = if let Some(r) = &release {
@@ -1569,7 +1544,7 @@ impl eframe::App for App {
                 if ui.add_enabled(self.result.is_none(), egui::Button::new("Restore verified copy / rebuild")).clicked() { if let Some(id)=name.strip_suffix(".gamepkg") { integrity=Some((id.to_owned(),true,None)); } }
                 if ui.add_enabled(self.result.is_none() && self.source.trim().ends_with(".gamepkgstore") && std::path::Path::new(self.source.trim()).is_file(),egui::Button::new("Repair assets")).on_hover_text("Use the retained verified package and the original local store bundle entered on the Add page.").clicked() {if let Some(id)=name.strip_suffix(".gamepkg") {integrity=Some((id.to_owned(),true,Some(PathBuf::from(self.source.trim()))));}}
             }
-            if self.installed.is_empty() && self.catalog.is_empty() && self.rejected.is_empty() { ui.label("No games yet. Import a game list or install a package."); }
+            if !self.library_loading() && self.installed.is_empty() && self.catalog.is_empty() && self.rejected.is_empty() { ui.label("No games yet. Import a game list or install a package."); }
             ui.label(&self.status);
             if ui.add_enabled(self.result.is_none(), egui::Button::new("Refresh library")).on_hover_text("Reload local games and update all saved list URLs without downloading game packages.").clicked() {
                 self.begin_work(|| {
@@ -1671,90 +1646,90 @@ mod shutdown_error_tests {
 #[cfg(test)]
 mod async_library_tests {
     use super::*;
-    use crate::registry::LibraryInspection;
     use std::{
-        path::Path,
         sync::{mpsc, Arc, Mutex},
         time::{Duration, Instant},
     };
 
     #[test]
-    fn first_frame_request_stays_responsive_and_stale_verification_is_ignored() {
+    fn catalog_and_verified_rows_arrive_before_remaining_packages_and_stale_results_are_ignored() {
         let (started, starts) = mpsc::channel();
         let (release, released) = mpsc::channel();
         let released = Arc::new(Mutex::new(released));
-        let mut manifest: crate::manifest::Manifest =
+        let manifest: crate::manifest::Manifest =
             toml::from_str(include_str!("../examples/minimal/manifest.toml")).unwrap();
-        manifest.requires_rom = false;
-        let expected_id = manifest.id.clone();
-        let report_manifest = manifest.clone();
-        let compute = move |root: &Path| -> library::Snapshot {
+        let id = manifest.id.clone();
+        let compute = move |root: &std::path::Path,
+                            emit: &mut dyn FnMut(library::Update) -> bool| {
+            emit(library::Update::Catalog {
+                sources: Ok(Vec::new()),
+                entries: Ok(Vec::new()),
+            });
             started.send(root.to_path_buf()).unwrap();
             released.lock().unwrap().recv().unwrap();
-            library::Snapshot {
-                root: root.to_path_buf(),
-                sources: Ok(Vec::new()),
-                catalog: Ok(Vec::new()),
-                inspection: Ok(LibraryInspection {
-                    games: vec![report_manifest.clone()],
-                    verified: std::collections::BTreeMap::new(),
-                    rejected: vec![("broken.gamepkg".into(), "signature mismatch".into())],
-                }),
+            if !emit(library::Update::Game(Box::new(library::Game {
+                manifest: manifest.clone(),
+                network: None,
+                history: None,
+                data: None,
+                roms: None,
+                built: false,
+                notice: None,
+                icon: None,
+                errors: Vec::new(),
+            }))) {
+                return;
             }
+            released.lock().unwrap().recv().unwrap();
+            emit(library::Update::Rejected(
+                "broken.gamepkg".into(),
+                "signature mismatch".into(),
+            ));
+            emit(library::Update::Done(root.into(), Ok(())));
         };
         let mut app = App {
             library_scanner: library::Scanner::with_compute(compute),
             ..App::default()
         };
         let ctx = egui::Context::default();
-
-        let start = Instant::now();
-        app.request_library(PathBuf::from("first"), &ctx);
-        assert!(
-            start.elapsed() < Duration::from_millis(500),
-            "the first frame must not wait for package verification"
-        );
-        assert!(app.library_loading(), "the loading state must be visible");
+        app.request_library("first".into(), &ctx);
         assert_eq!(
             starts.recv_timeout(Duration::from_secs(2)).unwrap(),
             PathBuf::from("first")
         );
-
-        // Repeated refresh requests coalesce to the newest generation while
-        // the deliberately slow verification is still running.
-        app.request_library(PathBuf::from("discarded"), &ctx);
-        app.request_library(PathBuf::from("current"), &ctx);
+        app.poll_library(&ctx);
         assert!(app.library_loading());
         assert!(app.installed.is_empty());
-
+        app.request_library("discarded".into(), &ctx);
+        app.request_library("current".into(), &ctx);
         release.send(()).unwrap();
         assert_eq!(
             starts.recv_timeout(Duration::from_secs(2)).unwrap(),
             PathBuf::from("current")
         );
         app.poll_library(&ctx);
-        assert!(
-            app.installed.is_empty(),
-            "the stale generation's result must not populate the library"
-        );
-        assert!(app.rejected.is_empty());
-        assert!(app.library_loading());
-
+        assert!(app.installed.is_empty());
         release.send(()).unwrap();
         let until = Instant::now() + Duration::from_secs(2);
         while app.installed.is_empty() {
             app.poll_library(&ctx);
-            assert!(Instant::now() < until, "verification result never arrived");
+            assert!(Instant::now() < until);
             std::thread::yield_now();
         }
-        assert!(!app.library_loading());
-        assert_eq!(app.installed[0].id, expected_id);
+        assert_eq!(app.installed[0].id, id);
+        assert!(
+            app.library_loading(),
+            "verified rows must appear before the last package"
+        );
+        release.send(()).unwrap();
+        while app.library_loading() {
+            app.poll_library(&ctx);
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
         assert_eq!(
             app.rejected,
-            vec![(
-                "broken.gamepkg".to_string(),
-                "signature mismatch".to_string()
-            )]
+            vec![("broken.gamepkg".into(), "signature mismatch".into())]
         );
     }
 }

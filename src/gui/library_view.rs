@@ -178,54 +178,63 @@ impl App {
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
+        let checking = self.library_loading();
+        let installed_ids: std::collections::HashSet<_> =
+            self.installed.iter().map(|m| m.id.as_str()).collect();
         let entries: Vec<_> = self
             .installed
             .iter()
             .filter(|m| matches_search(&terms, &m.id, m.display_title(), m.description.as_deref()))
-            .filter(|m| {
-                self.library_filter.matches(
-                    true,
-                    self.built.contains(&m.id),
-                    self.ready_to_play(m),
-                    self.needs_rom(m),
-                )
-            })
-            .map(|m| {
-                (
-                    m.id.as_str(),
-                    m.display_title(),
-                    m.version.as_str(),
-                    if self.ready_to_play(m) {
-                        "Ready"
-                    } else if self.needs_rom(m) {
-                        "Needs ROM"
-                    } else if self.built.contains(&m.id) {
-                        "Needs setup"
-                    } else {
-                        "Not built"
-                    },
-                    true,
-                )
+            .filter_map(|m| {
+                let built = self.built.contains(&m.id);
+                let ready = self.ready_to_play(m);
+                let needs_rom = !ready && self.needs_rom(m);
+                self.library_filter
+                    .matches(true, built, ready, needs_rom)
+                    .then_some((
+                        m.id.as_str(),
+                        m.display_title(),
+                        m.version.as_str(),
+                        if ready {
+                            "Ready"
+                        } else if needs_rom {
+                            "Needs ROM"
+                        } else if built {
+                            "Needs setup"
+                        } else {
+                            "Not built"
+                        },
+                        true,
+                    ))
             })
             .chain(
                 self.catalog
                     .iter()
-                    .filter(|e| !self.installed.iter().any(|m| m.id == e.id))
+                    .filter(|e| !installed_ids.contains(e.id.as_str()))
                     .filter(|e| matches_search(&terms, &e.id, &e.title, e.description.as_deref()))
                     .filter(|e| {
-                        self.library_filter.matches(
-                            false,
-                            false,
-                            false,
-                            e.requires_rom == Some(true),
-                        )
+                        // The catalog does not establish whether a local copy exists.
+                        if checking {
+                            self.library_filter == Filter::All
+                        } else {
+                            self.library_filter.matches(
+                                false,
+                                false,
+                                false,
+                                e.requires_rom == Some(true),
+                            )
+                        }
                     })
                     .map(|e| {
                         (
                             e.id.as_str(),
                             e.title.as_str(),
                             e.version.as_deref().unwrap_or("Unknown"),
-                            "Not downloaded",
+                            if checking {
+                                "Checking install…"
+                            } else {
+                                "Not downloaded"
+                            },
                             false,
                         )
                     }),

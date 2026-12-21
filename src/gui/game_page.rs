@@ -95,6 +95,11 @@ impl App {
             self.drop_notice = Some("Finish or cancel the current package review first.".into());
             return;
         }
+        if self.library_loading() && !self.installed.iter().any(|m| m.id == id) {
+            self.status =
+                "Checking whether this game is installed. Please wait for verification.".into();
+            return;
+        }
         self.show_add = false;
         self.selected_game = Some(id.to_owned());
         self.show_settings = false;

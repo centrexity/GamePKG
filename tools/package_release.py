@@ -78,7 +78,7 @@ def dependency_metadata(target):
     return metadata
 
 
-def package(output_directory, binary_directory, *, system=None, target_triple=None, native_sdk=None):
+def package(output_directory, binary_directory, *, system=None, target_triple=None, native_sdk=None, runner=None):
     system = system or platform.system()
     if system not in ('Linux', 'Windows'):
         raise ValueError('release packaging supports Linux or Windows')
@@ -98,7 +98,7 @@ def package(output_directory, binary_directory, *, system=None, target_triple=No
     destination = output_directory / (name + ('.zip' if windows else '.tar.gz'))
     if destination.exists() or destination.is_symlink():
         raise FileExistsError(destination)
-    identity = verify_pair(binary_directory, version=version, system=system, architecture=architecture)
+    identity = verify_pair(binary_directory, version=version, system=system, architecture=architecture, runner=runner)
     sdk_pin = identity['identity'].get('native_services_source')
     if sdk_pin is not None or native_sdk is not None:
         if (host not in ('linux-x86_64', 'windows-x86_64', 'windows-i686')
@@ -199,6 +199,7 @@ if __name__ == '__main__':
     parser.add_argument('--system', choices=['Linux', 'Windows'])
     parser.add_argument('--target', dest='target_triple')
     parser.add_argument('--native-sdk', type=Path)
+    parser.add_argument('--runner', nargs='+', help='Run target executables through a compatibility runner (e.g. wine)')
     args = parser.parse_args()
     print(package(args.output_directory.resolve(), args.binary_directory.resolve(), system=args.system,
-                  target_triple=args.target_triple, native_sdk=args.native_sdk))
+                  target_triple=args.target_triple, native_sdk=args.native_sdk, runner=args.runner))

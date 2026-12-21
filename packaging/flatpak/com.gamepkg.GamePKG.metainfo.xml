@@ -43,6 +43,11 @@
   </keywords>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.3" date="2026-12-21">
+      <description>
+        <p>Display the game catalog immediately and verified installed games progressively, with package and build checks performed in the background.</p>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-12-14">
       <description>
         <p>Use relocatable GamePKG RAM backing to avoid host address collisions while preserving signed memory limits and game-code auditing.</p>

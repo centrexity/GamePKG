@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 
-def verify_pair(binary_directory, *, version=None, system=None, architecture=None):
+def verify_pair(binary_directory, *, version=None, system=None, architecture=None, runner=None):
     system = system or platform.system()
     suffix = '.exe' if system == 'Windows' else ''
     records = []
@@ -34,7 +34,7 @@ def verify_pair(binary_directory, *, version=None, system=None, architecture=Non
             executable.chmod(0o755)
             with executable.open('rb') as stream:
                 hashes[executable.name] = hashlib.file_digest(stream, 'sha256').hexdigest()
-            result = subprocess.run([str(executable), option], cwd=root, env=env,
+            result = subprocess.run([*(runner or []), str(executable), option], cwd=root, env=env,
                                     stdin=subprocess.DEVNULL, capture_output=True,
                                     text=True, timeout=30)
             if result.returncode:
