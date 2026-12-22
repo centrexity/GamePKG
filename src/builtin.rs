@@ -9,7 +9,3 @@ pub fn filename(_profile: &str) -> Result<&'static str> {
 pub fn validate(_profile: &str, _bytes: &[u8]) -> Result<()> {
     bail!("builtin game engines are owned by Ports")
 }
-
-pub fn build(_profile: &str) -> Result<Vec<u8>> {
-    bail!("builtin game engines are owned by Ports")
-}

@@ -1314,6 +1314,7 @@ fn compile_and_audit(
     );
     text.push_str(&client[start..end]);
     text.push_str(include_str!("../../engines/native-services/game_state.rs"));
+    text.push_str(include_str!("../../engines/native-services/frame2d.rs"));
     text.push_str("\n}\n");
     text.push_str(&format!(
         "#[export_name=\"game_service_entry\"] pub extern \"C\" fn __gamepkg_entry(){{{}();}}\n",
@@ -1964,7 +1965,7 @@ mod receipt_tests {
         .unwrap();
         Artifact {
             manifest: crate::manifest::Manifest::parse(include_bytes!(
-                "../../examples/minimal/manifest.toml"
+                "../../tests/fixtures/legacy-minimal/manifest.toml"
             ))
             .unwrap(),
             directory,
@@ -2146,7 +2147,7 @@ mod receipt_tests {
         .unwrap();
         let receipt = receipt(&plan);
         let manifest = crate::manifest::Manifest::parse(include_bytes!(
-            "../../examples/minimal/manifest.toml"
+            "../../tests/fixtures/legacy-minimal/manifest.toml"
         ))
         .unwrap();
         assert!(verified_bytes(b"bad".to_vec(), &receipt).is_err());

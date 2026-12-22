@@ -597,11 +597,9 @@ impl App {
             }
         }
         let finished = running.driver.update();
-        if let Some(tick) = running.driver.host().tick.as_mut() {
-            for index in tick.take_achievements() {
-                // The isolated game worker has no descriptor for this stream.
-                println!("GamePKG achievement {index}");
-            }
+        for index in running.driver.host().take_achievements() {
+            // The isolated game worker has no descriptor for this stream.
+            println!("GamePKG achievement {index}");
         }
         match finished {
             Ok(false) => {}
@@ -1012,7 +1010,7 @@ mod wake_redraw_tests {
     use crate::manifest::Manifest;
 
     fn manifest(prefix: &str) -> Manifest {
-        let base = include_str!("../../examples/minimal/manifest.toml");
+        let base = include_str!("../../tests/fixtures/legacy-minimal/manifest.toml");
         Manifest::parse(format!("{prefix}{base}").as_bytes()).unwrap()
     }
 

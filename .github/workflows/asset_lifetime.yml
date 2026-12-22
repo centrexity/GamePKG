@@ -1,47 +1,9 @@
-name: Browser asset lifetime and build companions
+name: Service asset lifetime and build companions
 on:
   push:
-    paths:
-      - 'build.rs'
-      - 'src/web_export.rs'
-      - 'src/audio_decode.rs'
-      - 'web-player/**'
-      - 'tools/audio-decoder/**'
-      - 'tools/audio-converter/**'
-      - 'tests/browser_compressed_assets.py'
-      - 'tests/window_commit_browser.py'
-      - 'tests/browser_storage_support.py'
-      - 'tests/browser_download_support.py'
-      - 'tests/browser_download_support_test.py'
-      - 'tests/browser_png_exact.py'
-      - 'tests/web_png_exact.mjs'
-      - 'tests/web_image_cache.mjs'
-      - 'tests/web_render_resources.mjs'
-      - 'tests/web_recorded_output.mjs'
-      - 'tests/browser_image_cache.py'
-      - '.github/workflows/ci.yml'
-      - '.github/workflows/asset_lifetime.yml'
+    paths: ['build.rs', 'src/port_host/**', 'src/drawing/**', 'src/audio_decode.rs', 'tools/audio-decoder/**', 'tools/audio-converter/**', 'tests/render_resources.rs', '.github/workflows/asset_lifetime.yml']
   pull_request:
-    paths:
-      - 'build.rs'
-      - 'src/web_export.rs'
-      - 'src/audio_decode.rs'
-      - 'web-player/**'
-      - 'tools/audio-decoder/**'
-      - 'tools/audio-converter/**'
-      - 'tests/browser_compressed_assets.py'
-      - 'tests/window_commit_browser.py'
-      - 'tests/browser_storage_support.py'
-      - 'tests/browser_download_support.py'
-      - 'tests/browser_download_support_test.py'
-      - 'tests/browser_png_exact.py'
-      - 'tests/web_png_exact.mjs'
-      - 'tests/web_image_cache.mjs'
-      - 'tests/web_render_resources.mjs'
-      - 'tests/web_recorded_output.mjs'
-      - 'tests/browser_image_cache.py'
-      - '.github/workflows/ci.yml'
-      - '.github/workflows/asset_lifetime.yml'
+    paths: ['build.rs', 'src/port_host/**', 'src/drawing/**', 'src/audio_decode.rs', 'tools/audio-decoder/**', 'tools/audio-converter/**', 'tests/render_resources.rs', '.github/workflows/asset_lifetime.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -56,60 +18,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/gamepkg-ci-setup
         with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: browser-asset-lifetime
-      - name: Install isolated-compiler and headless browser prerequisites
-        run: |
-          bash tools/ci_ubuntu_apt.sh update
-          bash tools/ci_ubuntu_apt.sh install -y --no-install-recommends bubblewrap python3-selenium python3-websocket python3-pil optipng
-          test -x "$CHROMEWEBDRIVER/chromedriver"
-          sudo ln -sf "$CHROMEWEBDRIVER/chromedriver" /usr/local/bin/chromedriver
-          google-chrome --version
-          chromedriver --version
-      - name: Verify export completion waits and cancellation failures
-        run: /usr/bin/python3 tests/browser_download_support_test.py
-      - name: Build both embedded audio companions and the actual CLI
-        run: |
-          python3 tools/build_audio_companion.py --github-env
-      - run: cargo build --locked --release --bin gamepkg
-      - name: Stage the isolated compiler and pinned shader compiler
-        run: |
-          python3 tools/install_slang.py /tmp/gamepkg-assets-slang
-          sudo cp -a "$(rustc --print sysroot)" /tmp/gamepkg-assets-toolchain
-          sudo env PATH="$PATH" RUSTUP_HOME=/tmp/gamepkg-assets-rustup rustup toolchain link gamepkg-assets /tmp/gamepkg-assets-toolchain
-          sudo env PATH="$PATH" RUSTUP_HOME=/tmp/gamepkg-assets-rustup rustup default gamepkg-assets
-      - name: Reproduce the privileged maintainer build without stripping companions
-        run: |
-          # Cargo also rebuilds the CLI for this integration-test target.
-          # The historical command dropped both build inputs through sudo.
-          sudo --preserve-env=GAMEPKG_BUNDLED_AUDIO_DECODER,GAMEPKG_BUNDLED_AUDIO_CONVERTER env PATH="$PATH" RUSTUP_HOME=/tmp/gamepkg-assets-rustup CARGO_HOME="$HOME/.cargo" cargo test --locked --release --test audio_decoder --no-run
-          target/release/gamepkg check-bundled-audio
-      - name: Verify audio startup, steady deadlines and cancellation
-        run: node tests/web_recorded_output.mjs
-      - name: Verify signed compressed reads, playback and pending-loan release
-        run: |
-          sudo --preserve-env=GAMEPKG_BUNDLED_AUDIO_DECODER,GAMEPKG_BUNDLED_AUDIO_CONVERTER env PATH="$PATH" RUSTUP_HOME=/tmp/gamepkg-assets-rustup CARGO_HOME="$HOME/.cargo" GAMEPKG_SLANG_ROOT=/tmp/gamepkg-assets-slang CHROMEWEBDRIVER="$CHROMEWEBDRIVER" /usr/bin/python3 tests/browser_compressed_assets.py
-      - name: Verify browser window commits after asynchronous persistence recovery
-        run: |
-          sudo --preserve-env=GAMEPKG_BUNDLED_AUDIO_DECODER,GAMEPKG_BUNDLED_AUDIO_CONVERTER env PATH="$PATH" RUSTUP_HOME=/tmp/gamepkg-assets-rustup CARGO_HOME="$HOME/.cargo" GAMEPKG_SLANG_ROOT=/tmp/gamepkg-assets-slang CHROMEWEBDRIVER="$CHROMEWEBDRIVER" /usr/bin/python3 tests/window_commit_browser.py
-      - name: Verify bounded image startup, eviction and reload
-        run: |
-          node tests/web_image_cache.mjs
-          node tests/web_render_resources.mjs
-      - name: Verify signed core and component image-cache pressure
-        run: |
-          sudo --preserve-env=GAMEPKG_BUNDLED_AUDIO_DECODER,GAMEPKG_BUNDLED_AUDIO_CONVERTER env PATH="$PATH" RUSTUP_HOME=/tmp/gamepkg-assets-rustup CARGO_HOME="$HOME/.cargo" GAMEPKG_SLANG_ROOT=/tmp/gamepkg-assets-slang CHROMEWEBDRIVER="$CHROMEWEBDRIVER" /usr/bin/python3 tests/browser_image_cache.py
-      - name: Preserve bounded compressed-asset timing after failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: browser-compressed-assets-failure
-          path: |
-            target/browser-compressed-assets-failure.json
-            target/window-commit-browser-failure.json
-          retention-days: 7
-          if-no-files-found: ignore
+          profile: integration
+      - name: Embedded audio companion integrity
+        run: python3 tools/check_bundled_audio.py target/release
+      - name: Service assets, image budgets and permissioned file transactions
+        run: cargo test --locked --all-features --test drawing --test render_resources --test audio_effect_assets --test shared_assets --test user_files_runtime --test window_control
+      - name: Signed ROM and game-data service grants
+        run: sudo --preserve-env=GAMEPKG_BUNDLED_AUDIO_DECODER,GAMEPKG_BUNDLED_AUDIO_CONVERTER env PATH="$PATH" RUSTUP_HOME=/tmp/gamepkg-ci-rustup CARGO_HOME="$HOME/.cargo" GAMEPKG_SLANG_ROOT="$GAMEPKG_SLANG_ROOT" cargo test --locked --all-features --lib port_host::wasm::tests -- --include-ignored

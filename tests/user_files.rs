@@ -295,13 +295,13 @@ fn malformed_declarations_and_completed_file_payloads_fail_closed() {
 #[test]
 fn signed_file_declarations_are_strict_and_legacy_packages_remain_default_denied() {
     use gamepkg::manifest::Manifest;
-    let old = Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap();
+    let old = Manifest::parse(include_bytes!("fixtures/legacy-minimal/manifest.toml")).unwrap();
     assert!(old.permissions.files.is_empty());
     assert!(!toml::to_string(&old).unwrap().contains("permissions.files"));
     let declaration="\n[[permissions.files]]\nid='patterns'\ntitle='Pattern text'\nextensions=['txt']\nmax_bytes=1024\nread=true\nwrite=true\n";
     let text = format!(
         "{}{}",
-        include_str!("../examples/minimal/manifest.toml"),
+        include_str!("fixtures/legacy-minimal/manifest.toml"),
         declaration
     );
     assert!(Manifest::parse(text.as_bytes()).is_ok());

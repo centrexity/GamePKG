@@ -8,9 +8,6 @@ pub(crate) struct Clock {
     sample: u64,
 }
 impl Clock {
-    pub fn begin(&mut self) {
-        self.sample_at(Instant::now());
-    }
     fn sample_at(&mut self, now: Instant) {
         let origin = *self.origin.get_or_insert(now);
         let elapsed = now.checked_duration_since(origin).unwrap_or_default();

@@ -1,5 +1,5 @@
 // Start/Enter begins an explicitly permitted HTTPS GET; other frames only poll.
-pub fn game_tick(input: u32, state: u64) -> u64 {
+fn update(input: u32, state: u64) -> u64 {
     let mut next = state;
     if state == 0 && input & gamepkg::START != 0 {
         next = match gamepkg::https_get("https://example.com/") {
@@ -20,4 +20,14 @@ pub fn game_tick(input: u32, state: u64) -> u64 {
     gamepkg::draw_clear(0x10171dff);
     gamepkg::draw_rect(200.0, 140.0, 240.0, 200.0, color);
     next
+}
+
+pub fn game_main() {
+    let mut state = 0u64;
+    let mut previous_pad = 0u32;
+    while let Ok(Some(_)) = gamepkg::frame_begin() {
+        let input = gamepkg::frame_input(&mut previous_pad);
+        state = update(input, state);
+        if gamepkg::frame_present().is_err() || gamepkg::frame_wait().is_err() { break; }
+    }
 }

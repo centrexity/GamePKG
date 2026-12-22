@@ -1,4 +1,4 @@
-//! Per-tick transactions for the shared 2D compatibility profile.
+//! Gesture-scoped window and file transactions committed by a successful service presentation. No guest execution dispatcher.
 #![cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 use super::{Backend, Error, Result, Session, WindowCommand};
 use crate::{manifest::Manifest, window_control::PresentationMode};
@@ -90,7 +90,12 @@ impl<B: Backend> Session<B> {
         let audio = self.backend.tick_finish();
         let before = tick.applied_window;
         tick.window.finish(audio.is_ok());
-        tick.files.finish(audio.is_ok());
+        // Closing the window must never publish a staged picker request.
+        if tick.window.state().closed {
+            tick.files.shutdown();
+        } else {
+            tick.files.finish(audio.is_ok());
+        }
         tick.active = false;
         if audio.is_ok() {
             tick.achievements.append(&mut tick.staged);

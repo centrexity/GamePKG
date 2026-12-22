@@ -21,7 +21,10 @@ fn game(root: &Path, id: &str, seed: u8) -> PathBuf {
     }
     let source = root.join(format!("source-{id}-{seed}"));
     copy(
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/minimal")),
+        Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/legacy-minimal"
+        )),
         &source,
     );
     let manifest = source.join("manifest.toml");

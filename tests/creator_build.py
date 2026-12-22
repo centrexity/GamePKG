@@ -2,14 +2,14 @@
 from pathlib import Path
 import os, shutil, subprocess, tempfile
 project=Path(__file__).resolve().parents[1]
-cli=project/'target/release/gamepkg'
+cli=Path(os.environ.get('GAMEPKG_TEST_BINARY_DIR', project/'target/release'))/'gamepkg'
 with tempfile.TemporaryDirectory(prefix='gamepkg-creator-build-') as directory:
     root=Path(directory);source=root/'source';shutil.copytree(project/'examples/minimal',source)
     env=dict(os.environ,GAMEPKG_HOME=str(root/'installed'),GAMEPKG_CONFIG=str(root/'settings.toml'))
     def run(*args,success=True):
         if args[0]=='build' and '--target' not in args:
-            args=(*args,'--target','wasm')
-        result=subprocess.run([str(cli),*map(str,args)],env=env,capture_output=True,text=True,timeout=150)
+            args=(*args,'--target','native')
+        result=subprocess.run([str(cli),*map(str,args)],env=env,capture_output=True,text=True,timeout=900)
         assert (result.returncode==0)==success,result.stderr
         return result.stdout
     key=root/'creator.key';run('keygen','-o',key)
@@ -21,8 +21,8 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-creator-build-') as directory:
     assert dangling.is_symlink(), 'existing symlink was replaced'
     assert not (source/'inside.gamepkg').exists(), 'source directory was polluted'
     original=(source/'manifest.toml').read_text()
-    for profile in ['core-v1','component-v1']:
-        (source/'manifest.toml').write_text(f'runtime_profile = "{profile}"\n'+original)
+    for profile in ['game-main']:
+        (source/'manifest.toml').write_text(original)
         output=root/(profile+'.gamepkg')
         run('build',source,'-o',output,success=False)
         assert not output.exists()
@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-creator-build-') as directory:
     failed=root/'failed.gamepkg'
     run('build',source,'-o',failed,'--key',key,success=False)
     assert not failed.exists(), 'failed compilation published a package'
-    run('install',root/'core-v1.gamepkg','--trust-creator')
+    run('install',root/'game-main.gamepkg','--trust-creator')
     run('build','com.gamepkg.minimal')
-    assert 'Ran 3 frames' in run('run','com.gamepkg.minimal','--frames','3')
-    print('Creator build passed: core/WIT compilation, signature verification, no implicit install, required key, no overwrite, failed-build cleanup, and installed-ID compatibility.')
+    assert 'compiled game verified' in run('integrity-check','com.gamepkg.minimal')
+    print('Creator build passed: game_main compilation, signature verification, no implicit install, required key, no overwrite, failed-build cleanup, and installed-ID compatibility.')

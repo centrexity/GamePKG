@@ -1,8 +1,8 @@
-use gamepkg::{manifest::Manifest, runtime::Game};
+use gamepkg::manifest::Manifest;
 fn source() -> String {
     std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/examples/minimal/manifest.toml"
+        "/tests/fixtures/legacy-minimal/manifest.toml"
     ))
     .unwrap()
 }
@@ -34,9 +34,8 @@ fn legacy_defaults_and_explicit_engine_requirements_are_checked() {
     let mut future = legacy;
     future.engine_version = "^9.0.0".into();
     assert!(
-        Game::from_bytes(&wat::parse_str("(module)").unwrap(), &future)
-            .err()
-            .unwrap()
+        Manifest::parse(toml::to_string(&future).unwrap().as_bytes())
+            .unwrap_err()
             .to_string()
             .contains("requires engine")
     );

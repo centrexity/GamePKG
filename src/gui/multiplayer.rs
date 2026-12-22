@@ -99,7 +99,7 @@ mod tests {
     #[test]
     fn disabled_packages_render_disabled_networking_without_creating_launch_drafts() {
         let mut manifest = crate::manifest::Manifest::parse(include_bytes!(
-            "../../examples/minimal/manifest.toml"
+            "../../tests/fixtures/legacy-minimal/manifest.toml"
         ))
         .unwrap();
         manifest.game_data = Some(crate::manifest::GameDataRequirement {

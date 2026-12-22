@@ -3,7 +3,7 @@ use gamepkg::manifest::Manifest;
 fn shader_entries_validate_paths_names_stages_and_count() {
     let base = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/examples/minimal/manifest.toml"
+        "/tests/fixtures/legacy-minimal/manifest.toml"
     ))
     .unwrap();
     let good = "\n[[shaders]]\nsource = \"shaders/main.slang\"\nentry = \"fragmentMain\"\nstage = \"fragment\"\n";

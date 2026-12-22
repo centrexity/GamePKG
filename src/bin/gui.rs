@@ -17,7 +17,7 @@ struct Args {
     launch: gamepkg::launch_options::LaunchArgs,
     #[command(flatten)]
     split: gamepkg::launch_options::SplitArgs,
-    #[arg(long, requires="play", value_parser=["native"])]
+    #[arg(long, requires="play", value_parser=["native","wasm32"])]
     target: Option<String>,
     #[arg(long,value_parser=["vulkan","opengl"],help="Choose the desktop renderer explicitly")]
     renderer: Option<String>,
@@ -95,7 +95,11 @@ fn main() -> eframe::Result {
         let launch = || -> anyhow::Result<bool> {
             args.split.validate()?;
             let root = gamepkg::registry::default_root()?;
-            gamepkg::native::play_services(&root, id, &[], &settings, args.launch, args.split)?;
+            if args.target.as_deref() == Some("wasm32") {
+                gamepkg::port_host::wasm::play(&root, id, &[], &settings, args.launch, args.split)?;
+            } else {
+                gamepkg::native::play_services(&root, id, &[], &settings, args.launch, args.split)?;
+            }
             Ok(true)
         };
         if launch().map_err(|error| {
@@ -112,51 +116,15 @@ fn main() -> eframe::Result {
         let create = wgpu_create.clone();
         Some(std::thread::spawn(move || preinit_vulkan(create)))
     };
-    let title = args
-        .play
-        .clone()
-        .unwrap_or_else(|| concat!("GamePKG ", env!("CARGO_PKG_VERSION")).into());
-    let window_preferences = args.play.as_ref().and_then(|id| {
-        let open = || -> anyhow::Result<gamepkg::window_preferences::Session> {
-            let root = gamepkg::registry::default_root()?;
-            let manifest = gamepkg::registry::installed_signed_identity(&root, id)?;
-            gamepkg::window_preferences::Session::open(&root, &manifest.id, &manifest.creator_key)
-        };
-        match open() {
-            Ok(session) => Some(session),
-            Err(error) => {
-                eprintln!("Unable to load game window settings; using defaults: {error:#}");
-                None
-            }
-        }
-    });
-    let preferences = window_preferences
-        .as_ref()
-        .map(|session| session.preferences)
-        .unwrap_or_default();
-    // Adaptive is a request for a variable-refresh-compatible presentation.
-    // `AutoVsync` safely falls back to FIFO when the adapter/surface cannot
-    // provide `FifoRelaxed`; Games never see a vendor or driver identity.
-    let presentation = if args.play.is_none() {
-        gamepkg::window_control::PresentationMode::Fixed
-    } else {
-        preferences.presentation()
-    };
-    let present_mode = match presentation {
-        gamepkg::window_control::PresentationMode::Fixed => eframe::wgpu::PresentMode::Fifo,
-        gamepkg::window_control::PresentationMode::Adaptive => eframe::wgpu::PresentMode::AutoVsync,
-        gamepkg::window_control::PresentationMode::Uncapped => {
-            eframe::wgpu::PresentMode::AutoNoVsync
-        }
-    };
+    let title = concat!("GamePKG ", env!("CARGO_PKG_VERSION"));
     let wgpu_setup = vulkan_preinit
         .and_then(|handle| handle.join().ok().flatten())
         .map(Into::into)
         .unwrap_or_else(|| wgpu_create.into());
     eframe::run_native(
-        &title,
+        title,
         eframe::NativeOptions {
-            vsync: args.play.is_none() || presentation.vsync(),
+            vsync: true,
             // Dithering perturbs colors before blending and adds extra shader
             // work before the first frame. Game pixels use the encoded RGBA
             // contract shared with SDL and the browser.
@@ -167,33 +135,20 @@ fn main() -> eframe::Result {
                 eframe::Renderer::Wgpu
             },
             wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-                present_mode,
+                present_mode: eframe::wgpu::PresentMode::Fifo,
                 wgpu_setup,
                 ..Default::default()
             },
             viewport: eframe::egui::ViewportBuilder::default()
-                .with_inner_size(if args.play.is_some() {
-                    [preferences.width as f32, preferences.height as f32]
-                } else {
-                    [1280.0, 820.0]
-                })
-                .with_fullscreen(args.play.is_some() && preferences.fullscreen)
-                .with_maximized(args.play.is_some() && preferences.maximized)
+                .with_inner_size([1280.0, 820.0])
                 .with_clamp_size_to_monitor_size(true)
-                .with_min_inner_size(if args.play.is_some() {
-                    [320.0, 240.0]
-                } else {
-                    [620.0, 480.0]
-                })
+                .with_min_inner_size([620.0, 480.0])
                 .with_icon(gamepkg::gui::window_icon())
-                .with_drag_and_drop(args.play.is_none()),
+                .with_drag_and_drop(true),
             ..Default::default()
         },
-        Box::new(move |cc| {
-            let mut app = gamepkg::gui::App::new(args.play, cc.gl.clone());
-            app.set_native_display(cc);
-            app.set_window_preferences(window_preferences);
-            app.set_vulkan(cc.wgpu_render_state.clone());
+        Box::new(move |_cc| {
+            let mut app = gamepkg::gui::App::new();
             if args.support {
                 app.open_support();
             }

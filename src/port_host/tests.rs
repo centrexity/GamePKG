@@ -39,7 +39,7 @@ impl Backend for Recording {
 }
 fn permissions() -> Permissions {
     toml::from_str::<crate::manifest::Manifest>(include_str!(
-        "../../examples/minimal/manifest.toml"
+        "../../tests/fixtures/legacy-minimal/manifest.toml"
     ))
     .unwrap()
     .permissions
@@ -1556,7 +1556,7 @@ fn byte_diagnostics_preserve_raw_data_escape_summaries_and_validate_before_mutat
 #[test]
 fn native_png_asset_requires_read_only_asset_grant_and_returns_a_releasable_image() {
     let dir = tempfile::tempdir().unwrap();
-    let png = include_bytes!("../../examples/minimal/thumbnail.png");
+    let png = include_bytes!("../../tests/fixtures/legacy-minimal/thumbnail.png");
     std::fs::write(dir.path().join("sample.png"), png).unwrap();
     std::fs::write(dir.path().join("invalid.png"), b"not a PNG").unwrap();
     let mut host = host();
@@ -1583,8 +1583,8 @@ fn tick_window_controls_require_real_gesture_and_commit_on_accepted_frame() {
     let mut host = host();
     let manifest = crate::manifest::Manifest::parse(
         format!(
-            "native_services = true\nnative_service_entry = \"game_tick\"\n{}",
-            include_str!("../../examples/minimal/manifest.toml")
+            "native_services = true\nnative_service_entry = \"game_main\"\n{}",
+            include_str!("../../tests/fixtures/legacy-minimal/manifest.toml")
         )
         .as_bytes(),
     )
@@ -1626,8 +1626,8 @@ fn tick_vsync_preference_requires_a_fresh_action_and_commits_only_on_success() {
     let mut host = host();
     let manifest = crate::manifest::Manifest::parse(
         format!(
-            "native_services = true\nnative_service_entry = \"game_tick\"\n{}",
-            include_str!("../../examples/minimal/manifest.toml")
+            "native_services = true\nnative_service_entry = \"game_main\"\n{}",
+            include_str!("../../tests/fixtures/legacy-minimal/manifest.toml")
         )
         .as_bytes(),
     )
@@ -1695,8 +1695,8 @@ fn host_initial_presentation_is_visible_before_the_first_game_tick() {
     let mut host = host();
     let manifest = crate::manifest::Manifest::parse(
         format!(
-            "native_services = true\nnative_service_entry = \"game_tick\"\n{}",
-            include_str!("../../examples/minimal/manifest.toml")
+            "native_services = true\nnative_service_entry = \"game_main\"\n{}",
+            include_str!("../../tests/fixtures/legacy-minimal/manifest.toml")
         )
         .as_bytes(),
     )
@@ -1729,8 +1729,8 @@ fn tick_presentation_preference_is_vendor_neutral_and_gesture_gated() {
     let mut host = host();
     let manifest = crate::manifest::Manifest::parse(
         format!(
-            "native_services = true\nnative_service_entry = \"game_tick\"\n{}",
-            include_str!("../../examples/minimal/manifest.toml")
+            "native_services = true\nnative_service_entry = \"game_main\"\n{}",
+            include_str!("../../tests/fixtures/legacy-minimal/manifest.toml")
         )
         .as_bytes(),
     )

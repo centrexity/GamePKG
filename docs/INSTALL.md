@@ -1,11 +1,11 @@
-# Install GamePKG 0.4.4 on Linux
+# Install GamePKG 0.5.0 on Linux
 
 Verify and extract the portable archive into a folder you control:
 
 ```sh
-sha256sum -c gamepkg-0.4.4-linux-x86_64.tar.gz.sha256
-tar -xzf gamepkg-0.4.4-linux-x86_64.tar.gz
-cd gamepkg-0.4.4-linux-x86_64
+sha256sum -c gamepkg-0.5.0-linux-x86_64.tar.gz.sha256
+tar -xzf gamepkg-0.5.0-linux-x86_64.tar.gz
+cd gamepkg-0.5.0-linux-x86_64
 ./bin/gamepkg-gui
 ```
 
@@ -43,9 +43,9 @@ choose **Build** and **Play**. **Build optimized** rebuilds the port and shared
 runtime with stronger optimization and can take longer. GamePKG retains signed
 memory limits, scoped saves, publisher identity and source/object admission.
 
-Version 0.4.0 retired Tick/Wasm Build, Play and web export. Legacy examples and
-packages remain inspectable but need migration to native `game_main` services;
-the included older demos are not a ready-to-play catalog for 0.4.4.
+Version 0.4.0 retired the legacy Tick runtime, including its Wasm Build, Play and web export. Legacy packages remain inspectable but need migration to `game_main` services. The included source examples now build using the native service ABI.
+The new optional [service-based Wasm target](WASM_SERVICES.md) is not the
+legacy Tick runtime and requires explicit signed target admission.
 
 ROMs and original game data are supplied by you and are never included in the
 app. Select each required file on the game's page; locations are remembered

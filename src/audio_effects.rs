@@ -13,6 +13,7 @@ const CAPACITY: usize = 32;
 /// Trusted output attachment, never available to game source.
 pub type Publisher = Arc<dyn Fn(&[EffectCommand]) -> bool + Send + Sync>;
 
+#[cfg(feature = "gui")]
 #[derive(Default)]
 pub(crate) struct Runtime {
     service: Option<Box<Service>>,
@@ -22,6 +23,7 @@ pub(crate) struct Runtime {
     _guest: Option<Lease>,
     _reservation: Option<Lease>,
 }
+#[cfg(feature = "gui")]
 impl Runtime {
     pub(crate) fn new(
         package: Option<&Package>,
@@ -123,9 +125,6 @@ impl Runtime {
                 }
             })
             .transpose()
-    }
-    pub(crate) fn music_output(&self) -> Option<crate::music::Output> {
-        self.music.as_ref().map(|music| music.output())
     }
     pub(crate) fn begin(&mut self) -> Result<()> {
         if let Some(service) = &mut self.service {

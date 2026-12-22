@@ -9,6 +9,11 @@ impl App {
         } else if !self.built.contains(&m.id) {
             blockers.push("Build this game first. If you already built it, recheck readiness or rebuild if the cached build is missing or invalid.".into());
         }
+        blockers.extend(self.service_setup_blockers(m));
+        blockers
+    }
+    fn service_setup_blockers(&self, m: &crate::manifest::Manifest) -> Vec<String> {
+        let mut blockers = Vec::new();
         if m.uses_service_runtime() {
             let required = m.limits.hard_memory_bytes.div_ceil(1048576);
             if self
@@ -119,11 +124,6 @@ impl App {
         }
     }
     pub(super) fn launch_selected(&mut self, id: String, native: bool, split: Option<u8>) {
-        if !native {
-            self.status =
-                "Tick/Wasm play was retired in 0.4.0; migrate to native game_main services".into();
-            return;
-        }
         let network = self
             .installed
             .iter()
@@ -205,7 +205,7 @@ impl App {
                 .arg("--play")
                 .arg(&id)
                 .arg("--target")
-                .arg(if native { "native" } else { "wasm" });
+                .arg(if native { "native" } else { "wasm32" });
             if native {
                 if let Some(count) = split {
                     child.arg("--split").arg(count.to_string());
@@ -315,6 +315,35 @@ impl App {
                         self.begin_work(move || {
                             crate::native::compile_optimized(&crate::registry::default_root()?, &id)?;
                             Ok(Work::NativeBuilt(id))
+                        });
+                    }
+                    if crate::port_host::wasm::supported(&m) {
+                        ui.menu_button("WebAssembly", |ui| {
+                            let wasm_ready = self.wasm_built.contains(&id);
+                            ui.label(if wasm_ready { "Wasm build verified" } else { "Wasm build required" });
+                            let available = !reviewing && self.result.is_none();
+                            if ui.add_enabled(available, egui::Button::new(if wasm_ready { "Rebuild Wasm" } else { "Build Wasm" })).clicked() {
+                                let id = id.clone();
+                                self.begin_work(move || {
+                                    crate::port_host::wasm::build(&crate::registry::default_root()?, &id, false)?;
+                                    Ok(Work::Message(format!("Wasm build complete for {id}.")))
+                                });
+                                ui.close_menu();
+                            }
+                            if ui.add_enabled(available, egui::Button::new("Build optimized Wasm")).clicked() {
+                                let id = id.clone();
+                                self.begin_work(move || {
+                                    crate::port_host::wasm::build(&crate::registry::default_root()?, &id, true)?;
+                                    Ok(Work::Message(format!("Optimized Wasm build complete for {id}.")))
+                                });
+                                ui.close_menu();
+                            }
+                            let wasm_blockers = self.service_setup_blockers(&m);
+                            for blocker in &wasm_blockers { ui.weak(blocker); }
+                            if ui.add_enabled(available && wasm_ready && wasm_blockers.is_empty(), egui::Button::new("Play Wasm")).clicked() {
+                                self.launch_selected(id.clone(), false, None);
+                                ui.close_menu();
+                            }
                         });
                     }
                     if ui.add_enabled(!reviewing&&self.result.is_none()&&m.update_url.is_some(),egui::Button::new("Check for updates")).clicked(){let id=id.clone();self.begin_work(move||match crate::registry::check_update(&crate::registry::default_root()?,&id)?{Some((m,file))=>Ok(Work::Update(m,file)),None=>Ok(Work::Message("This game is up to date.".into()))});}
@@ -878,7 +907,7 @@ mod tests {
     #[test]
     fn manifest_limits_explain_the_memory_ceiling_before_play() {
         let mut manifest = crate::manifest::Manifest::parse(include_bytes!(
-            "../../examples/minimal/manifest.toml"
+            "../../tests/fixtures/legacy-minimal/manifest.toml"
         ))
         .unwrap();
         manifest.native_services = true;
@@ -905,8 +934,10 @@ mod tests {
 
     #[test]
     fn missing_named_roms_and_missing_builds_have_separate_play_explanations() {
-        let mut manifest: crate::manifest::Manifest =
-            toml::from_str(include_str!("../../examples/minimal/manifest.toml")).unwrap();
+        let mut manifest: crate::manifest::Manifest = toml::from_str(include_str!(
+            "../../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         manifest.native_services = true;
         manifest.requires_rom = true;
         manifest.roms = vec![
@@ -967,9 +998,11 @@ mod tests {
         assert_eq!(app.selected_game.as_deref(), Some("catalog.game"));
         assert!(app.manifest.is_none());
         assert!(app.result.is_none());
-        assert!(app.player.is_none());
-        let m: crate::manifest::Manifest =
-            toml::from_str(include_str!("../../examples/minimal/manifest.toml")).unwrap();
+        assert!(app.game_processes.is_empty());
+        let m: crate::manifest::Manifest = toml::from_str(include_str!(
+            "../../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         app.installed.push(m.clone());
         app.open_game_page(&m.id);
         assert_eq!(app.manifest.as_ref().unwrap().id, m.id);
@@ -982,8 +1015,10 @@ mod tests {
     #[test]
     fn review_stays_bound_to_its_package_and_back_cancels_without_installing() {
         let mut app = App::default();
-        let m: crate::manifest::Manifest =
-            toml::from_str(include_str!("../../examples/minimal/manifest.toml")).unwrap();
+        let m: crate::manifest::Manifest = toml::from_str(include_str!(
+            "../../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         app.manifest = Some(m.clone());
         app.pending = Some(tempfile::NamedTempFile::new().unwrap());
         let path = app.pending.as_ref().unwrap().path().to_path_buf();

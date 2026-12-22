@@ -2,7 +2,7 @@ use gamepkg::manifest::Manifest;
 fn source() -> String {
     std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/examples/minimal/manifest.toml"
+        "/tests/fixtures/legacy-minimal/manifest.toml"
     ))
     .unwrap()
 }

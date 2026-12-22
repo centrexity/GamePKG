@@ -1,4 +1,4 @@
-pub fn game_tick(input: u32, state: u64) -> u64 {
+fn update(input: u32, state: u64) -> u64 {
     let mut out = [0; 4];
     if gamepkg::asset_read("hello.txt", 0, &mut out) != Some(4) { return 0; }
     let original = out;
@@ -19,4 +19,14 @@ pub fn game_tick(input: u32, state: u64) -> u64 {
     if u32::from_be_bytes([out[0], out[1], out[2], out[3]]) != 42 { return 0; }
     let _ = gamepkg::draw_rect(48.0, 48.0, 4.0, 4.0, 0x00ff00ff);
     ((u32::from_be_bytes([out[0], out[1], out[2], out[3]]) as u64) << 32) | x as u64 | (5 << 8) | (10 << 16) | (5 << 24)
+}
+
+pub fn game_main() {
+    let mut state = 0u64;
+    let mut previous_pad = 0u32;
+    while let Ok(Some(_)) = gamepkg::frame_begin() {
+        let input = gamepkg::frame_input(&mut previous_pad);
+        state = update(input, state);
+        if gamepkg::frame_present().is_err() || gamepkg::frame_wait().is_err() { break; }
+    }
 }

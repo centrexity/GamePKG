@@ -1,5 +1,5 @@
 // Move the green square with held arrows/WASD. The guest draws the entire scene.
-pub fn game_tick(input: u32, state: u64) -> u64 {
+fn update(input: u32, state: u64) -> u64 {
     let mut x = if state == 0 { 300 } else { (state & 1023) as u32 };
     let mut y = if state == 0 { 220 } else { ((state >> 10) & 1023) as u32 };
     let frame = ((state >> 20) as u32).wrapping_add(1);
@@ -16,4 +16,14 @@ pub fn game_tick(input: u32, state: u64) -> u64 {
     let _ = (gamepkg::draw_circle((frame % 560 + 40) as f32,80.0,22.0,0xffcf5aff));
     let _ = (gamepkg::draw_rect(x as f32,y as f32,40.0,40.0,0x64dcb4ff));
     x as u64 | ((y as u64) << 10) | ((frame as u64) << 20)
+}
+
+pub fn game_main() {
+    let mut state = 0u64;
+    let mut previous_pad = 0u32;
+    while let Ok(Some(_)) = gamepkg::frame_begin() {
+        let input = gamepkg::frame_input(&mut previous_pad);
+        state = update(input, state);
+        if gamepkg::frame_present().is_err() || gamepkg::frame_wait().is_err() { break; }
+    }
 }

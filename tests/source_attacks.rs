@@ -86,7 +86,7 @@ fn concealed_filesystem_calls_macros_aliases_and_callbacks_fail_even_when_signed
     ];
     for snippet in snippets {
         let temp = tempfile::tempdir().unwrap();
-        let mut files = helper::fixture("examples/minimal");
+        let mut files = helper::fixture("tests/fixtures/legacy-minimal");
         // Keep a valid entry point so a compilation error cannot explain rejection.
         files.insert(
             "source/src/lib.rs".into(),
@@ -156,7 +156,7 @@ fn cargo_configuration_and_unused_source_cannot_hide_outside_the_scanned_tree() 
         ),
     ] {
         let temp = tempfile::tempdir().unwrap();
-        let mut files = helper::fixture("examples/minimal");
+        let mut files = helper::fixture("tests/fixtures/legacy-minimal");
         files.insert(name.into(), data.as_bytes().to_vec());
         let signed = helper::sign(&files, temp.path());
         let error =
@@ -189,7 +189,7 @@ fn shader_inclusion_cannot_read_host_files_or_load_unreviewed_modules() {
             "accepted shader {shader}"
         );
         let temp = tempfile::tempdir().unwrap();
-        let mut files = helper::fixture("examples/minimal");
+        let mut files = helper::fixture("tests/fixtures/legacy-minimal");
         // Unreferenced Slang files must also be examined.
         files.insert("shaders/unused.slang".into(), shader.as_bytes().to_vec());
         let signed = helper::sign(&files, temp.path());
@@ -216,7 +216,7 @@ fn nested_directory_file_dangling_and_loop_symlinks_are_never_followed_by_packer
         for target_kind in ["file", "directory", "dangling", "loop"] {
             let temp = tempfile::tempdir().unwrap();
             let source = temp.path().join("source");
-            helper::write_fixture(&helper::fixture("examples/minimal"), &source);
+            helper::write_fixture(&helper::fixture("tests/fixtures/legacy-minimal"), &source);
             let outside = temp.path().join("outside");
             fs::create_dir(&outside).unwrap();
             let secret = outside.join("secret");

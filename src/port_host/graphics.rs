@@ -22,6 +22,8 @@ pub use textured::{
     TEXTURED_V1_SHADER, TEXTURED_V2_SHADER,
 };
 #[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) use verified::prepare_for_manifest;
+#[cfg(any(windows, all(target_os = "linux", target_arch = "x86_64")))]
 pub use verified::{PipelineRecipe, VerifiedPipelines};
 
 const MAX_GPU_HANDLES: usize = 4096;

@@ -14,7 +14,7 @@ fn copy(from: &Path, to: &Path) {
 fn package(temp: &Path, name: &str, version: &str, seed: &[u8; 32]) -> std::path::PathBuf {
     let dir = temp.join(name);
     copy(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal"),
         &dir,
     );
     let manifest = dir.join("manifest.toml");
@@ -83,7 +83,7 @@ fn manifest_key_mismatch_and_unsafe_urls_are_rejected() {
     let t = tempfile::tempdir().unwrap();
     let dir = t.path().join("input");
     copy(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal"),
         &dir,
     );
     let p = dir.join("manifest.toml");
@@ -160,22 +160,17 @@ fn rom_requirement_is_signed_and_build_cache_tracks_exact_package() {
     let root = t.path().join("library");
     let m = registry::install(&root, &archive, true).unwrap();
     assert!(m.requires_rom);
-    assert!(!gamepkg::build::is_built(&root, &m.id).unwrap());
-    let cache = root
-        .join("builds")
-        .join(gamepkg::verify::digest(&fs::read(&archive).unwrap()));
-    fs::create_dir_all(&cache).unwrap();
-    fs::write(cache.join("game.wasm"), b"bad").unwrap();
-    assert!(!gamepkg::build::is_built(&root, &m.id).unwrap());
-    fs::write(cache.join("game.wasm"), b"\0asm\x01\0\0\0").unwrap();
-    assert!(!gamepkg::build::is_built(&root, &m.id).unwrap());
-    let playable = wat::parse_str(
-        "(module (func (export \"gamepkg_tick\") (param i32 i64) (result i64) local.get 1))",
-    )
-    .unwrap();
-    fs::write(cache.join("game.wasm"), &playable).unwrap();
-    gamepkg::integrity::record_build(&cache.join("game.wasm"), &playable).unwrap();
-    assert!(gamepkg::build::is_built(&root, &m.id).unwrap());
+    assert!(!gamepkg::native::is_built(&root, &m.id).unwrap());
+    let cache = gamepkg::native::cache_path(&root, &m.id).unwrap();
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, b"bad").unwrap();
+    assert!(!gamepkg::native::is_built(&root, &m.id).unwrap());
+    gamepkg::integrity::record_build(&cache, b"bad").unwrap();
+    assert!(!gamepkg::native::is_built(&root, &m.id).unwrap());
+    if gamepkg::native::build_supported(&m) {
+        gamepkg::native::compile(&root, &m.id).unwrap();
+        assert!(gamepkg::native::is_built(&root, &m.id).unwrap());
+    }
     fs::write(
         &p,
         format!(
@@ -187,15 +182,16 @@ fn rom_requirement_is_signed_and_build_cache_tracks_exact_package() {
     let next = t.path().join("next.gamepkg");
     pack(&dir, &next, &[5; 32]).unwrap();
     registry::install(&root, &next, false).unwrap();
-    assert!(!gamepkg::build::is_built(&root, &m.id).unwrap());
+    assert!(!gamepkg::native::is_built(&root, &m.id).unwrap());
 }
 
 #[cfg(feature = "gui")]
 #[test]
 fn example_thumbnail_decodes_for_the_library_table() {
-    let bytes =
-        fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal/thumbnail.png"))
-            .unwrap();
+    let bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal/thumbnail.png"),
+    )
+    .unwrap();
     image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
 }
 
@@ -227,7 +223,7 @@ fn rejected_package_does_not_hide_valid_games_but_strict_listing_still_fails() {
     let temp = tempfile::tempdir().unwrap();
     let source = temp.path().join("source");
     copy(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal"),
         &source,
     );
     let package = temp.path().join("game.gamepkg");

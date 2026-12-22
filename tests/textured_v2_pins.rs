@@ -22,7 +22,7 @@ use gamepkg::{
 #[test]
 fn textured_v2_rejects_signed_shader_bytes_outside_the_host_pin() {
     let root = tempfile::tempdir().unwrap();
-    let mut files = fixture::fixture("examples/minimal");
+    let mut files = fixture::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.native_services = true;
     manifest.native_graphics = Some(NativeGraphics::TexturedV2);

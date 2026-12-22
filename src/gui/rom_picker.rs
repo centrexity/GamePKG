@@ -72,8 +72,10 @@ impl App {
 mod tests {
     use super::*;
     fn manifest() -> Manifest {
-        let mut m: Manifest =
-            toml::from_str(include_str!("../../examples/minimal/manifest.toml")).unwrap();
+        let mut m: Manifest = toml::from_str(include_str!(
+            "../../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         m.requires_rom = true;
         m.roms = vec![
             crate::manifest::RomRequirement {

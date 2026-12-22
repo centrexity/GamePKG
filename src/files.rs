@@ -57,12 +57,6 @@ pub(crate) fn hash_archive(path: &Path) -> Result<String> {
     crate::verify::digest_reader(open_regular(path, u64::MAX, false)?)
 }
 
-pub(crate) fn snapshot_archive(path: &Path) -> Result<tempfile::NamedTempFile> {
-    let mut snapshot = tempfile::NamedTempFile::new()?;
-    std::io::copy(&mut open_regular(path, u64::MAX, false)?, &mut snapshot)?;
-    Ok(snapshot)
-}
-
 /// Read one regular package into an immutable snapshot and hash those exact bytes.
 /// The digest identifies this snapshot only; no filename, timestamp or version is trusted.
 pub(crate) fn archive_snapshot(path: &Path) -> Result<(Vec<u8>, String)> {
@@ -73,59 +67,8 @@ pub(crate) fn archive_snapshot(path: &Path) -> Result<(Vec<u8>, String)> {
 }
 
 /// A selected disc stays open read-only; reads are bounded independently of its size.
-#[cfg(all(
-    feature = "gui",
-    any(windows, all(target_os = "linux", target_arch = "x86_64"))
-))]
+#[cfg(feature = "gui")]
 pub(crate) const MAX_NATIVE_ROM_BYTES: u64 = 1 << 40;
-const MAX_ROM_READ: usize = 65536;
-
-#[derive(Default)]
-pub(crate) struct RomSet(Vec<(std::sync::Mutex<fs::File>, u64)>);
-
-impl RomSet {
-    pub fn open(paths: &[std::path::PathBuf], cap: u64) -> Result<Self> {
-        let files = paths
-            .iter()
-            .enumerate()
-            .map(|(index, path)| {
-                let file = open_regular(path, cap, true).with_context(|| {
-                    format!("unable to open ROM {} (limit {cap} bytes)", index + 1)
-                })?;
-                let len = file.metadata()?.len();
-                if len == 0 || len > cap {
-                    bail!("ROM {} must contain 1 to {cap} bytes", index + 1);
-                }
-                Ok((std::sync::Mutex::new(file), len))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self(files))
-    }
-
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn size(&self, index: usize) -> Option<u64> {
-        self.0.get(index).map(|(_, size)| *size)
-    }
-
-    pub fn read(&self, index: usize, offset: u64, len: usize) -> Option<Vec<u8>> {
-        let available = self.size(index)?.checked_sub(offset)?;
-        if len > MAX_ROM_READ {
-            return None;
-        }
-        let count = available.min(len as u64) as usize;
-        let (file, _) = self.0.get(index)?;
-        let mut file = file.lock().ok()?;
-        use std::io::{Seek, SeekFrom};
-        file.seek(SeekFrom::Start(offset)).ok()?;
-        let mut bytes = vec![0; count];
-        file.read_exact(&mut bytes).ok()?;
-        Some(bytes)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]

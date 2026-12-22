@@ -910,8 +910,10 @@ mod tests {
         assert!(decode_socket_address(&original[..31]).is_err());
     }
     fn permissions() -> crate::manifest::Permissions {
-        let m: crate::manifest::Manifest =
-            toml::from_str(include_str!("../examples/minimal/manifest.toml")).unwrap();
+        let m: crate::manifest::Manifest = toml::from_str(include_str!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         m.permissions
     }
     fn handle(reply: Vec<u8>) -> u32 {

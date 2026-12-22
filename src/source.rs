@@ -733,6 +733,7 @@ mod restricted_calls_tests {
 /// Parse the exact private build tree, including host bindings.
 /// Guest files have already passed `scan`; trusted generated host code has
 /// a different policy, but must still parse before any compiler is launched.
+#[cfg(test)]
 pub(crate) fn parse_build_tree(root: &std::path::Path) -> Result<usize> {
     let mut pending = vec![(root.to_path_buf(), 0usize)];
     let mut files = 0;

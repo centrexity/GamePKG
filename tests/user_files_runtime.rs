@@ -1,10 +1,12 @@
-use gamepkg::{
-    input_events::Event,
-    manifest::{Manifest, UserFile},
-    runtime::Game,
-};
-fn manifest(grant: bool) -> Manifest {
-    let mut m = Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap();
+#![cfg(any(target_os = "linux", windows))]
+#[path = "support/main_services.rs"]
+mod main_services;
+#[path = "support/window_main.rs"]
+mod window_main;
+use gamepkg::manifest::UserFile;
+use window_main::{begin, host, manifest, present};
+fn file_manifest(grant: bool) -> gamepkg::manifest::Manifest {
+    let mut m = manifest(true);
     if grant {
         m.permissions.files = vec![UserFile {
             id: "patterns".into(),
@@ -17,61 +19,48 @@ fn manifest(grant: bool) -> Manifest {
     }
     m
 }
-fn guest() -> Vec<u8> {
-    wat::parse_str(r#"(module
-(import "gamepkg" "file_call" (func $file (param i32 i32 i32 i32 i32)(result i32)))
-(memory (export "memory") 1)
-(func (export "gamepkg_tick") (param $input i32)(param i64)(result i64)
- (if (i32.eq (local.get $input)(i32.const 1)) (then (drop(call $file(i32.const 0)(i32.const 0)(i32.const 4)(i32.const 65535)(i32.const 4)))))
- (if (i32.eq (local.get $input)(i32.const 2)) (then (drop(call $file(i32.const 0)(i32.const 0)(i32.const 4)(i32.const 64)(i32.const 4))) unreachable))
- (i64.extend_i32_s(call $file(i32.const 0)(i32.const 0)(i32.const 4)(i32.const 64)(i32.const 4)))))"#).unwrap()
-}
-fn gesture(game: &mut Game) {
-    game.input_event(Event {
-        kind: 9,
-        x: 0.0,
-        y: 0.0,
-        code: 105,
-    })
-    .unwrap();
-}
 #[test]
 fn raw_abi_checks_memory_before_consuming_a_player_gesture() {
-    let mut game = Game::from_bytes(&guest(), &manifest(true)).unwrap();
-    gesture(&mut game);
-    assert_eq!(
-        game.step(0).unwrap(),
-        u64::MAX,
-        "headless host enabled file dialogs"
-    );
-    game.enable_user_files();
-    assert_eq!(
-        game.step(0).unwrap(),
-        u64::MAX,
-        "old gesture survived a tick"
-    );
-    gesture(&mut game);
-    assert_eq!(game.step(1).unwrap(), 4);
-    let job = game.take_user_file_job().unwrap();
-    assert_eq!(job.policy.id, "patterns");
-    assert!(game.take_user_file_job().is_none());
+    let (mut h, k) = host(&file_manifest(true));
+    begin(&mut h, k, true);
+    assert!(h.call(74, &[0; 8], 4).is_err());
+    present(&mut h);
+    h.enable_user_files();
+    begin(&mut h, k, false);
+    assert!(h.call(74, &[0; 8], 4).is_err());
+    present(&mut h);
+    begin(&mut h, k, true);
+    // Malformed/undersized output can't consume the gesture.
+    assert!(h.call(74, &[0; 8], 3).is_err());
+    assert_eq!(h.call(74, &[0; 8], 4).unwrap(), 1u32.to_le_bytes());
+    assert!(h.take_user_file_job().is_none());
+    present(&mut h);
+    assert_eq!(h.take_user_file_job().unwrap().policy.id, "patterns");
+    assert!(h.take_user_file_job().is_none());
 }
 #[test]
-fn trapping_ticks_never_commit_file_dialogs_or_reuse_their_handle() {
-    let mut game = Game::from_bytes(&guest(), &manifest(true)).unwrap();
-    game.enable_user_files();
-    gesture(&mut game);
-    assert!(game.step(2).is_err());
-    assert!(game.take_user_file_job().is_none());
-    gesture(&mut game);
-    assert_eq!(game.step(0).unwrap(), 4);
-    assert_eq!(game.take_user_file_job().unwrap().handle, 2);
+fn trapping_guest_never_commits_staged_file_dialogs() {
+    let (mut h, k) = host(&file_manifest(true));
+    h.enable_user_files();
+    begin(&mut h, k, true);
+    assert!(h.call(74, &[0; 8], 4).is_ok());
+    assert!(h.take_user_file_job().is_none());
+    assert!(main_services::guest("unreachable")
+        .run(move |op, r, c| h.call(op, r, c))
+        .is_err());
+    let (mut h, k) = host(&file_manifest(true));
+    h.enable_user_files();
+    begin(&mut h, k, true);
+    assert!(h.call(74, &[0; 8], 4).is_ok());
+    present(&mut h);
+    assert_eq!(h.take_user_file_job().unwrap().handle, 1);
 }
 #[test]
 fn unsigned_file_access_is_denied_even_after_host_enablement() {
-    let mut game = Game::from_bytes(&guest(), &manifest(false)).unwrap();
-    game.enable_user_files();
-    gesture(&mut game);
-    assert_eq!(game.step(0).unwrap(), u64::MAX);
-    assert!(game.take_user_file_job().is_none());
+    let (mut h, k) = host(&file_manifest(false));
+    h.enable_user_files();
+    begin(&mut h, k, true);
+    assert!(h.call(74, &[0; 8], 4).is_err());
+    present(&mut h);
+    assert!(h.take_user_file_job().is_none());
 }

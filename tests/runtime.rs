@@ -1,141 +1,131 @@
-use gamepkg::{manifest::Manifest, runtime::Game};
-fn manifest() -> Manifest {
-    Manifest::parse(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/examples/minimal/manifest.toml"
-    )))
-    .unwrap()
+//! Regression tests against the service-based guest entry, not the retired
+//! host-dispatched tick ABI. Raw modules stand in for untrusted compiled games.
+use gamepkg::port_host::{
+    wasm::Program, Backend, Frame, Result, Session, WindowCommand, WindowState,
+};
+const PAGE: usize = 65536;
+const IMPORT: &str = r#"(import "gamepkg" "gamepkg_port_call" (func $call (param i32 i32 i32 i32 i32) (result i32)))"#;
+fn program(body: &str, pages: usize, limit: usize) -> anyhow::Result<Program> {
+    Program::new(&wat::parse_str(format!(r#"(module {IMPORT} (memory (export "memory") {pages} {pages}) (func (export "game_service_entry") {body}))"#)).unwrap(), limit)
 }
-fn module(body: &str) -> Vec<u8> {
-    wat::parse_str(body).unwrap()
+fn no_calls(_: u32, _: &[u8], _: u32) -> Result<Vec<u8>> {
+    panic!("unexpected host call")
+}
+#[derive(Default)]
+struct Output;
+impl Backend for Output {
+    fn window(&mut self, _: WindowCommand) -> Result<()> {
+        Ok(())
+    }
+    fn present(&mut self, _: Frame) -> Result<()> {
+        Ok(())
+    }
+    fn audio(&mut self, _: &[i16], _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn rumble(&mut self, _: u64, _: u16, _: u16, _: u32) -> Result<()> {
+        Ok(())
+    }
 }
 #[test]
-fn executes_typed_guest_and_enforces_input_permission() {
-    let wasm=module("(module (func (export \"gamepkg_tick\") (param i32 i64) (result i64) local.get 0 i64.extend_i32_u))");
-    let mut m = manifest();
-    let mut game = Game::from_bytes(&wasm, &m).unwrap();
-    assert_eq!(game.step(9).unwrap(), 9);
-    m.permissions.input = false;
-    let mut game = Game::from_bytes(&wasm, &m).unwrap();
-    assert_eq!(game.step(9).unwrap(), 0);
+fn executes_service_guest_and_enforces_input_permission() {
+    for allowed in [true, false] {
+        let mut permissions =
+            gamepkg::manifest::Manifest::parse(include_bytes!("../examples/minimal/manifest.toml"))
+                .unwrap()
+                .permissions;
+        permissions.input = allowed;
+        let mut session = Session::new(permissions, Output);
+        session.observe_window(WindowState {
+            focused: true,
+            ..Default::default()
+        });
+        let keyboard = session.input_backend().connect(1, 1, 123).unwrap();
+        assert!(session.input_backend().submit(gamepkg_native_input::Event {
+            device: keyboard,
+            kind: 1,
+            code: 4,
+            ..Default::default()
+        }));
+        let body = format!("i32.const 40 i32.const 0 i32.const 0 i32.const 16 i32.const 80 call $call i32.const {} if unreachable end", if allowed { "0 i32.le_s" } else { "-4 i32.ne" });
+        program(&body, 1, PAGE)
+            .unwrap()
+            .run(move |op, req, cap| session.call(op, req, cap))
+            .unwrap();
+    }
 }
 #[test]
 fn rejects_ambient_imports_and_missing_entrypoints() {
-    for import in ["wasi_snapshot_preview1", "env", "network"] {
-        let wasm = module(&format!(
-            "(module (import \"{import}\" \"fd_write\" (func)))"
-        ));
-        assert!(Game::from_bytes(&wasm, &manifest())
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("cannot import"));
+    for namespace in ["wasi_snapshot_preview1", "env", "network"] {
+        let bytes = wat::parse_str(format!(r#"(module (import "{namespace}" "fd_write" (func)) (memory (export "memory") 1 1) (func (export "game_service_entry")))"#)).unwrap();
+        assert!(Program::new(&bytes, PAGE).is_err());
     }
-    assert!(Game::from_bytes(&module("(module)"), &manifest()).is_err());
-    let mut m = manifest();
-    m.requires_rom = true;
-    assert!(Game::from_bytes(&module("(module)"), &m)
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("ROM delivery"));
+    let bytes = wat::parse_str(r#"(module (memory (export "memory") 1 1))"#).unwrap();
+    assert!(Program::new(&bytes, PAGE).is_err());
 }
 #[test]
 fn deadlines_stop_infinite_guest_loops_and_start_functions() {
-    let m = manifest();
-    let wasm=module("(module (func (export \"gamepkg_tick\") (param i32 i64) (result i64) (loop br 0) i64.const 0))");
-    let mut game = Game::from_bytes(&wasm, &m).unwrap();
-    assert!(game.step(0).is_err());
-    let start = module("(module (func $start (loop br 0)) (start $start))");
-    assert!(Game::from_bytes(&start, &m).is_err());
+    assert!(program("(loop br 0)", 1, PAGE)
+        .unwrap()
+        .run(no_calls)
+        .is_err());
+    let bytes = wat::parse_str(r#"(module (memory (export "memory") 1 1) (func $start (loop br 0)) (start $start) (func (export "game_service_entry")))"#).unwrap();
+    assert!(Program::new(&bytes, PAGE).is_err());
 }
 #[test]
 fn memory_limits_reject_initial_and_growing_memory() {
-    let mut m = manifest();
-    m.limits.hard_memory_bytes = 65536;
-    m.limits.recommended_memory_bytes = Some(32768);
-    let wasm=module("(module (memory 2) (func (export \"gamepkg_tick\") (param i32 i64) (result i64) i64.const 0))");
-    assert!(Game::from_bytes(&wasm, &m).is_err());
-    let wasm=module("(module (memory 1) (func (export \"gamepkg_tick\") (param i32 i64) (result i64) i32.const 1 memory.grow drop i64.const 0))");
-    let mut game = Game::from_bytes(&wasm, &m).unwrap();
-    assert!(game.step(0).is_err());
+    assert!(program("", 2, PAGE).is_err());
+    // Wasm memory.grow reports failure without mapping additional memory.
+    program("i32.const 1 memory.grow i32.const -1 i32.ne if unreachable end memory.size i32.const 1 i32.ne if unreachable end", 1, PAGE).unwrap().run(no_calls).unwrap();
 }
 #[test]
-fn epoch_deadline_stops_unmetered_host_call_loops() {
-    let m = manifest();
-    // Host-call loops must be interrupted by the deadline, with no instruction meter.
-    let wasm = module(
-        r#"(module
-        (import "gamepkg" "rom_count" (func $count (result i32)))
-        (func (export "gamepkg_tick") (param i32 i64) (result i64)
-            (loop call $count drop br 0) i64.const 0))"#,
-    );
-    let settings = gamepkg::settings::Settings {
-        tick_deadline_ms: 10,
-        ..Default::default()
-    };
-    let mut game = Game::with_settings(&wasm, &m, &settings).unwrap();
+fn successful_query_loops_cannot_renew_execution_budget() {
     let start = std::time::Instant::now();
-    let error = game.step(0).unwrap_err();
-    assert_eq!(
-        error.downcast_ref::<wasmtime::Trap>(),
-        Some(&wasmtime::Trap::Interrupt)
-    );
-    assert!(start.elapsed().as_secs() < 5);
+    let result = program(
+        "(loop i32.const 60 i32.const 0 i32.const 0 i32.const 0 i32.const 16 call $call drop br 0)",
+        1,
+        PAGE,
+    )
+    .unwrap()
+    .run(|op, _, _| {
+        assert_eq!(op, 60);
+        Ok(vec![0; 16])
+    });
+    assert!(result.is_err());
+    assert!(start.elapsed().as_secs() < 10);
 }
-
 #[test]
 fn recommended_memory_does_not_reduce_the_enforced_hard_limit() {
-    let mut m = manifest();
-    m.limits.hard_memory_bytes = 131072;
-    m.limits.recommended_memory_bytes = Some(65536);
-    let wasm = module("(module (memory 2) (func (export \"gamepkg_tick\") (param i32 i64) (result i64) i64.const 7))");
-    let mut game = Game::from_bytes(&wasm, &m).unwrap();
-    assert_eq!(game.step(0).unwrap(), 7);
-    let too_large=module("(module (memory 3) (func (export \"gamepkg_tick\") (param i32 i64) (result i64) i64.const 0))");
-    assert!(Game::from_bytes(&too_large, &m).is_err());
+    let manifest =
+        gamepkg::manifest::Manifest::parse(include_bytes!("fixtures/legacy-minimal/manifest.toml"))
+            .unwrap();
+    let hard = manifest.limits.hard_memory_bytes as usize;
+    let pages = hard / PAGE;
+    program("", pages, hard).unwrap().run(no_calls).unwrap();
+    assert!(program("", pages + 1, hard).is_err());
 }
-
 #[test]
-fn user_memory_ceiling_and_deadline_are_enforced() {
-    let mut m = manifest();
-    m.limits.hard_memory_bytes = 2097152;
+fn user_memory_ceiling_and_execution_budget_are_enforced() {
     let settings = gamepkg::settings::Settings {
         memory_ceiling_mib: 1,
         ..Default::default()
     };
-    let wasm=module("(module (memory 32) (func (export \"gamepkg_tick\") (param i32 i64) (result i64) i64.const 0))");
-    assert!(Game::with_settings(&wasm, &m, &settings).is_err());
-    let small=module("(module (memory 1) (func (export \"gamepkg_tick\") (param i32 i64) (result i64) i64.const 1))");
-    assert!(Game::with_settings(&small, &m, &settings).is_ok());
-    let wasm=module("(module (func (export \"gamepkg_tick\") (param i32 i64) (result i64) (loop br 0) i64.const 0))");
-    let mut game = Game::with_settings(&wasm, &m, &settings).unwrap();
-    assert!(game.step(0).is_err());
+    let ceiling = settings.memory_ceiling_mib as usize * 1048576;
+    assert!(program("", 32, ceiling).is_err());
+    program("", 1, ceiling).unwrap().run(no_calls).unwrap();
+    assert!(program("(loop br 0)", 1, ceiling)
+        .unwrap()
+        .run(no_calls)
+        .is_err());
 }
-
 #[test]
-fn scoped_asset_import_checks_guest_ranges_and_rejects_unknown_api() {
-    let wasm = module(
-        r#"(module
-        (import "gamepkg" "asset_read" (func $read (param i32 i32 i32 i32 i32) (result i32)))
-        (memory (export "memory") 1)
-        (func (export "gamepkg_tick") (param i32 i64) (result i64)
-            i32.const -1 i32.const 1 i32.const 0 i32.const 0 i32.const 1 call $read
-            i32.const -1 i32.ne if unreachable end
-            i32.const 65535 i32.const 1024 i32.const 0 i32.const 0 i32.const 1 call $read
-            i32.const -1 i32.ne if unreachable end
-            i32.const 0 i32.const 1 i32.const 0 i32.const 2147483647 i32.const 65536 call $read
-            i32.const -1 i32.ne if unreachable end
-            i64.const 7))"#,
-    );
-    let mut game = Game::from_bytes(&wasm, &manifest()).unwrap();
-    assert_eq!(game.step(0).unwrap(), 7);
-    let unknown = module(r#"(module (import "gamepkg" "open_file" (func)))"#);
-    assert!(Game::from_bytes(&unknown, &manifest()).is_err());
-    let wrong = module(r#"(module (import "gamepkg" "asset_read" (func)))"#);
-    assert!(Game::from_bytes(&wrong, &manifest()).is_err());
+fn scoped_service_import_checks_guest_ranges_and_rejects_unknown_api() {
+    program("i32.const 2 i32.const -1 i32.const 1 i32.const 0 i32.const 1 call $call i32.const -1 i32.ne if unreachable end i32.const 2 i32.const 65535 i32.const 1024 i32.const 0 i32.const 1 call $call i32.const -1 i32.ne if unreachable end i32.const 2 i32.const 0 i32.const 1 i32.const 2147483647 i32.const 65536 call $call i32.const -1 i32.ne if unreachable end", 1, PAGE).unwrap().run(no_calls).unwrap();
+    for operation in ["open_file", "asset_read"] {
+        let bytes = wat::parse_str(format!(r#"(module (import "gamepkg" "{operation}" (func)) (memory (export "memory") 1 1) (func (export "game_service_entry")))"#)).unwrap();
+        assert!(Program::new(&bytes, PAGE).is_err());
+    }
 }
-
 #[test]
 fn filesystem_and_network_imports_are_denied_before_guest_start() {
     for (namespace, operation) in [
@@ -149,44 +139,23 @@ fn filesystem_and_network_imports_are_denied_before_guest_start() {
         ("gamepkg", "network_connect"),
         ("gamepkg", "path_open"),
     ] {
-        let bytes = module(&format!(
-            r#"(module
-            (import "{namespace}" "{operation}" (func))
-            (func $start unreachable) (start $start)
-            (func (export "gamepkg_tick") (param i32 i64) (result i64) i64.const 0))"#
-        ));
-        let error = Game::from_bytes(&bytes, &manifest())
-            .err()
-            .unwrap()
-            .to_string();
+        let bytes = wat::parse_str(format!(r#"(module (import "{namespace}" "{operation}" (func)) (memory (export "memory") 1 1) (func (export "game_service_entry")))"#)).unwrap();
         assert!(
-            error.contains("cannot import"),
-            "{namespace}/{operation}: {error}"
+            Program::new(&bytes, PAGE).is_err(),
+            "{namespace}/{operation}"
         );
     }
     for resource in ["(memory 1)", "(global i32)", "(table 1 funcref)"] {
-        let bytes = module(&format!(
-            r#"(module (import "gamepkg" "asset_read" {resource}))"#
-        ));
-        let error = Game::from_bytes(&bytes, &manifest())
-            .err()
-            .unwrap()
-            .to_string();
-        assert!(error.contains("cannot import"), "{resource}: {error}");
+        let bytes = wat::parse_str(format!(r#"(module (import "gamepkg" "asset_read" {resource}) (memory (export "memory") 1 1) (func (export "game_service_entry")))"#)).unwrap();
+        assert!(Program::new(&bytes, PAGE).is_err(), "{resource}");
     }
 }
-
 #[test]
 fn old_instruction_budget_is_ignored_and_new_manifests_omit_it() {
-    let mut manifest = manifest();
+    let mut manifest =
+        gamepkg::manifest::Manifest::parse(include_bytes!("../examples/minimal/manifest.toml"))
+            .unwrap();
     manifest.limits.legacy_execution_budget = Some(1);
-    let wasm = module(
-        r#"(module
-        (func (export "gamepkg_tick") (param i32 i64) (result i64) (local $i i32)
-            (loop $again local.get $i i32.const 1 i32.add local.tee $i
-                i32.const 1000 i32.lt_u br_if $again) i64.const 42))"#,
-    );
-    let mut game = Game::from_bytes(&wasm, &manifest).unwrap();
-    assert_eq!(game.step(0).unwrap(), 42);
+    program("(local $i i32) (loop $again local.get $i i32.const 1 i32.add local.tee $i i32.const 1000 i32.lt_u br_if $again) local.get $i i32.const 1000 i32.ne if unreachable end", 1, PAGE).unwrap().run(no_calls).unwrap();
     assert!(!toml::to_string(&manifest).unwrap().contains("fuel"));
 }

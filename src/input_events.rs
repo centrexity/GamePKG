@@ -60,6 +60,7 @@ impl Event {
             _ => false,
         }
     }
+    #[cfg(test)]
     fn encode(self, bytes: &mut Vec<u8>) {
         bytes.extend(self.kind.to_le_bytes());
         bytes.extend(self.x.to_le_bytes());
@@ -67,10 +68,12 @@ impl Event {
         bytes.extend(self.code.to_le_bytes());
     }
 }
+#[cfg(test)]
 pub(crate) struct Queue {
     allowed: bool,
     events: Vec<Event>,
 }
+#[cfg(test)]
 impl Queue {
     pub fn new(allowed: bool) -> Self {
         Self {

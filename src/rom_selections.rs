@@ -116,20 +116,77 @@ pub(crate) fn check_path(path: &str) -> Result<()> {
 pub(crate) fn ready(paths: &[String], count: usize) -> bool {
     paths.len() == count && paths.iter().all(|path| check_path(path).is_ok())
 }
-pub(crate) fn check_for(_manifest: &Manifest, path: &str) -> Result<()> {
-    check_path(path)
+pub(crate) fn check_for(manifest: &Manifest, path: &str) -> Result<()> {
+    if !manifest.uses_service_runtime() {
+        return check_path(path);
+    }
+    if path.trim().is_empty() {
+        bail!("Choose a file");
+    }
+    let metadata = std::fs::metadata(path.trim()).context("File is missing or unavailable")?;
+    if !metadata.is_file()
+        || metadata.len() == 0
+        || metadata.len() > crate::files::MAX_NATIVE_ROM_BYTES
+    {
+        bail!("Choose a nonempty regular file within the native ROM size limit");
+    }
+    Ok(())
 }
 
 pub(crate) fn ready_for(manifest: &Manifest, paths: &[String]) -> bool {
-    ready(paths, manifest.required_rom_count())
+    if !manifest.uses_service_runtime() {
+        return ready(paths, manifest.required_rom_count());
+    }
+    paths.len() == manifest.required_rom_count()
+        && paths.iter().all(|path| check_for(manifest, path).is_ok())
+}
+
+/// Resolve only signed ROM slots and open the selected regular files read-only.
+#[cfg(any(test, all(feature = "gui", any(windows, target_os = "linux"))))]
+pub(crate) fn open_selected(
+    root: &Path,
+    manifest: &Manifest,
+    supplied: &[PathBuf],
+) -> Result<Vec<std::fs::File>> {
+    let remembered;
+    let paths = if supplied.is_empty() {
+        remembered = load(root, manifest)?
+            .into_iter()
+            .filter(|path| !path.trim().is_empty())
+            .map(PathBuf::from)
+            .collect::<Vec<_>>();
+        &remembered
+    } else {
+        supplied
+    };
+    anyhow::ensure!(
+        paths.len() == manifest.required_rom_count(),
+        "select the required ROM in the library or supply it with --rom"
+    );
+    paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| {
+            let file = crate::files::open_regular(path, crate::files::MAX_NATIVE_ROM_BYTES, true)
+                .with_context(|| format!("unable to open selected ROM {}", index + 1))?;
+            anyhow::ensure!(
+                file.metadata()?.len() != 0,
+                "selected ROM {} is empty",
+                index + 1
+            );
+            Ok(file)
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn manifest() -> Manifest {
-        let mut manifest =
-            Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap();
+        let mut manifest = Manifest::parse(include_bytes!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         manifest.roms = vec![crate::manifest::RomRequirement {
             id: "base".into(),
             title: "Base".into(),

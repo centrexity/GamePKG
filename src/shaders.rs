@@ -270,7 +270,7 @@ mod native_raster_tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::copy(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("examples/minimal")
+                    .join("tests/fixtures/legacy-minimal")
                     .join(name),
                 path,
             )
@@ -359,7 +359,7 @@ mod native_raster_tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::copy(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("examples/minimal")
+                    .join("tests/fixtures/legacy-minimal")
                     .join(name),
                 path,
             )

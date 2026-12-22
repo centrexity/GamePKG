@@ -1,10 +1,27 @@
 //! One bounded blob per signed creator and game identity; guests never choose a path.
-use anyhow::{bail, Result};
-use std::{
-    io::{Read, Write},
-    path::{Path, PathBuf},
+#[cfg(any(
+    test,
+    all(
+        feature = "gui",
+        any(windows, all(target_os = "linux", target_arch = "x86_64"))
+    )
+))]
+use anyhow::Result;
+#[cfg(any(
+    test,
+    all(
+        feature = "gui",
+        any(windows, all(target_os = "linux", target_arch = "x86_64"))
+    )
+))]
+use std::{io::Read, path::Path};
+#[cfg(test)]
+use {
+    anyhow::bail,
+    std::{io::Write, path::PathBuf},
 };
 pub const MAX_SAVE: usize = 1024 * 1024;
+#[cfg(test)]
 pub(crate) struct Save {
     pub bytes: Vec<u8>,
     pub dirty: bool,
@@ -12,6 +29,13 @@ pub(crate) struct Save {
     max_bytes: usize,
     pending: Option<(usize, Vec<u8>)>,
 }
+#[cfg(any(
+    test,
+    all(
+        feature = "gui",
+        any(windows, all(target_os = "linux", target_arch = "x86_64"))
+    )
+))]
 fn identity(id: &str, creator: &str, schema: u32) -> String {
     let scope = if schema == 1 {
         format!("GamePKG save v1\0{id}\0{creator}")
@@ -72,6 +96,7 @@ pub(crate) fn previous_blob(
     Ok((!bytes.is_empty()).then_some(bytes))
 }
 
+#[cfg(test)]
 impl Save {
     pub fn open_for_game(root: &Path, manifest: &crate::manifest::Manifest) -> Result<Self> {
         Self::open(
@@ -191,8 +216,10 @@ mod tests {
     #[test]
     fn previous_save_is_scoped_by_title_creator_and_schema() {
         let root = tempfile::tempdir().unwrap();
-        let mut manifest: crate::manifest::Manifest =
-            toml::from_str(include_str!("../examples/minimal/manifest.toml")).unwrap();
+        let mut manifest: crate::manifest::Manifest = toml::from_str(include_str!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         manifest.id = "com.gamepkg.test.previous-save".into();
         manifest.creator_key = "original creator".into();
         manifest.permissions.save = true;
@@ -224,8 +251,10 @@ mod tests {
     fn previous_save_rejects_aliased_special_and_oversized_files() {
         use std::os::unix::{ffi::OsStrExt, fs::symlink};
         let root = tempfile::tempdir().unwrap();
-        let mut manifest: crate::manifest::Manifest =
-            toml::from_str(include_str!("../examples/minimal/manifest.toml")).unwrap();
+        let mut manifest: crate::manifest::Manifest = toml::from_str(include_str!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         manifest.permissions.save = true;
         let save = Save::open(root.path(), &manifest.id, &manifest.creator_key, 1).unwrap();
         let outside = root.path().join("outside");
@@ -297,8 +326,10 @@ mod tests {
     #[test]
     fn save_limit_is_bounded_for_every_manifest() {
         let root = tempfile::tempdir().unwrap();
-        let mut manifest: crate::manifest::Manifest =
-            toml::from_str(include_str!("../examples/minimal/manifest.toml")).unwrap();
+        let mut manifest: crate::manifest::Manifest = toml::from_str(include_str!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         manifest.id = "com.gamepkg.test.save-limit".into();
         manifest.permissions.save = true;
         let mut save = Save::open_for_game(root.path(), &manifest).unwrap();

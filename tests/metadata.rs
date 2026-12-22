@@ -1,6 +1,6 @@
 use gamepkg::{catalog::Catalog, manifest::Manifest};
 fn base() -> &'static str {
-    include_str!("../examples/minimal/manifest.toml")
+    include_str!("fixtures/legacy-minimal/manifest.toml")
 }
 fn parse(value: toml::Value) -> anyhow::Result<Manifest> {
     Manifest::parse(toml::to_string(&value)?.as_bytes())
@@ -114,7 +114,7 @@ fn signed_description_cannot_be_changed_without_the_creator_key() {
         }
     }
     copy(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal"),
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal"),
         &source,
     );
     std::fs::write(

@@ -51,10 +51,11 @@ fn audio_streams_create_and_play_through_native_service_pipes() {
     let mixer = Mixer::new(Layout::Stereo, 65536);
     let output = mixer.clone();
     let host = std::thread::spawn(move || {
-        let mut permissions =
-            gamepkg::manifest::Manifest::parse(include_bytes!("../examples/minimal/manifest.toml"))
-                .unwrap()
-                .permissions;
+        let mut permissions = gamepkg::manifest::Manifest::parse(include_bytes!(
+            "fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap()
+        .permissions;
         permissions.audio = true;
         serve(
             &mut Session::new(permissions, Output(output)),

@@ -45,6 +45,7 @@ mod tests;
 mod thp;
 pub mod timing;
 pub mod video;
+pub mod wasm;
 #[cfg(feature = "gui")]
 pub mod winit_input;
 
@@ -75,7 +76,7 @@ pub fn build_identity() -> String {
         C_HEADER,
         CLIENT_SOURCE,
         include_str!("../../engines/native-services/game_state.rs"),
-        include_str!("../../engines/native-services/tick2d.rs"),
+        include_str!("../../engines/native-services/frame2d.rs"),
         include_str!("../../engines/native-services/local_runtime.rs"),
         include_str!("../../engines/native-services/local_memory.rs"),
         include_str!("../../engines/native-services/performance_clock.rs"),
@@ -332,6 +333,9 @@ impl<B: Backend> Session<B> {
     pub fn observe_window(&mut self, state: WindowState) {
         self.input.focus(state.focused && !state.closed);
         if state.closed {
+            if let Some(frame) = self.tick.as_mut() {
+                frame.files.shutdown();
+            }
             self.timing.close();
             self.backend.revoke_capture();
             if let Some(streams) = &self.streams {
@@ -510,6 +514,24 @@ impl<B: Backend> Session<B> {
         Ok(())
     }
 
+    /// The trusted launcher enables file picking only when it has a picker
+    /// provider. The guest cannot enable this capability itself.
+    pub fn enable_user_files(&mut self) {
+        if let Some(frame) = self.tick.as_mut() {
+            frame.files.enable();
+        }
+    }
+    /// Host-only retrieval after successful presentation.
+    pub fn take_user_file_job(&mut self) -> Option<crate::user_files::Job> {
+        self.tick.as_mut()?.files.take_job()
+    }
+    /// Host-only committed achievement indices, delivered once per session.
+    #[cfg(feature = "gui")]
+    pub fn take_achievements(&mut self) -> Vec<u32> {
+        self.tick
+            .as_mut()
+            .map_or_else(Vec::new, |frame| frame.take_achievements())
+    }
     pub fn backend(&mut self) -> &mut B {
         &mut self.backend
     }

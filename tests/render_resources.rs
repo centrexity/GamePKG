@@ -1,12 +1,14 @@
 use gamepkg::{
     drawing::Frame,
     manifest::{Manifest, RenderProfile},
-    runtime::Game,
 };
 use std::sync::Arc;
+#[path = "support/drawing_main.rs"]
+mod drawing_main;
+use drawing_main::{image_draw, session};
 
 fn text(large: bool) -> String {
-    let text = include_str!("../examples/minimal/manifest.toml").to_owned();
+    let text = include_str!("fixtures/legacy-minimal/manifest.toml").to_owned();
     if large {
         text.replace("[limits]", "[limits]\nrender_profile=\"large-images-v1\"")
             .replace(
@@ -53,7 +55,7 @@ fn only_the_explicit_signed_profile_can_select_larger_resources() {
     }
     let original = format!(
         "native_services=true\n{}",
-        include_str!("../examples/minimal/manifest.toml")
+        include_str!("fixtures/legacy-minimal/manifest.toml")
     );
     Manifest::parse(original.as_bytes()).unwrap();
     let mut builtin: toml::Value = toml::from_str(&original).unwrap();
@@ -105,123 +107,67 @@ fn extended_frames_charge_every_draw_and_clear_does_not_refund() {
 }
 
 #[test]
-fn core_and_component_hosts_select_the_profile_and_keep_real_memory_ceiling() {
-    for component in [false, true] {
-        for (large, accepted) in [(false, 8), (true, 32)] {
-            let mut manifest = Manifest::parse(text(large).as_bytes()).unwrap();
-            let (namespace, name, entry, success) = if component {
-                ("gamepkg:engine/host@0.1.0", "draw-image", "tick", 1)
-            } else {
-                ("gamepkg", "draw_image", "gamepkg_tick", 0)
-            };
-            let code=std::iter::repeat_n(format!("f32.const 0 f32.const 0 f32.const 1 f32.const 1 i32.const 512 i32.const 512 i32.const 0 i32.const 1048576 call $image i32.const {success} i32.eq if local.get $count i32.const 1 i32.add local.set $count end"),33).collect::<Vec<_>>().join("\n");
-            let wasm=wat::parse_str(format!(r#"(module
-              (import "{namespace}" "{name}" (func $image (param f32 f32 f32 f32 i32 i32 i32 i32) (result i32)))
-              (memory (export "memory") 17)
-              (func (export "{entry}") (param i32 i64) (result i64) (local $count i32) {code} local.get $count i64.extend_i32_u))"#)).unwrap();
-            let bytes = if component {
-                manifest.runtime_profile = "component-v1".into();
-                gamepkg::hostapi::componentize(wasm).unwrap()
-            } else {
-                wasm
-            };
-            let mut game = Game::from_bytes(&bytes, &manifest).unwrap();
-            assert_eq!(game.step(0).unwrap(), accepted);
-            assert_eq!(game.frame().commands.len(), accepted as usize);
-            let gamepkg::drawing::Command::Image { image: first, .. } = &game.frame().commands[0]
-            else {
-                panic!("first image")
-            };
-            let expected_pixels = vec![0; 1048576];
-            for command in &game.frame().commands {
-                let gamepkg::drawing::Command::Image { image, .. } = command else {
-                    panic!("image command")
-                };
-                assert!(Arc::ptr_eq(first, image));
-                assert_eq!(image.pixels(), expected_pixels.as_slice());
-            }
-            assert_eq!(game.step(0).unwrap(), accepted);
-            if large {
-                let settings = gamepkg::settings::Settings {
-                    memory_ceiling_mib: 128,
-                    ..Default::default()
-                };
-                let error = Game::with_settings(&bytes, &manifest, &settings)
-                    .err()
-                    .unwrap()
-                    .to_string();
-                assert!(error.contains("memory ceiling"), "{error}");
-            }
-        }
+fn service_retained_image_budget_and_guest_memory_ceiling_are_enforced() {
+    let (mut host, frames) = session();
+    let mut pixels = [512u32.to_le_bytes(), 512u32.to_le_bytes()].concat();
+    pixels.resize(8 + 1048576, 17);
+    let mut retained = Vec::new();
+    for _ in 0..128 {
+        let reply = host.call(20, &pixels, 8).unwrap();
+        retained.push(u64::from_le_bytes(reply.try_into().unwrap()));
     }
+    assert_eq!(
+        host.call(20, &pixels, 8),
+        Err(gamepkg::port_host::Error::Busy)
+    );
+    let id = retained[0];
+    let mut packet = [0u32.to_le_bytes(), 2u32.to_le_bytes()].concat();
+    packet.extend(image_draw(id, u32::MAX, false, 0.));
+    packet.extend(image_draw(id, u32::MAX, true, 1.));
+    host.call(22, &packet, 0).unwrap();
+    let frames = frames.lock().unwrap();
+    let a = frames[0].draws[0].image.as_ref().unwrap();
+    let b = frames[0].draws[1].image.as_ref().unwrap();
+    assert!(Arc::ptr_eq(a, b));
+    assert_eq!(a.rgba.len(), 1048576);
+    assert_eq!(a.rgba[0], 17);
+    drop(frames);
+    for id in retained {
+        host.call(21, &id.to_le_bytes(), 0).unwrap();
+    }
+    assert!(host.call(20, &pixels, 8).is_ok());
+    let memory = wat::parse_str(
+        r#"(module (memory (export "memory") 4096 4096) (func (export "game_service_entry")))"#,
+    )
+    .unwrap();
+    assert!(gamepkg::port_host::wasm::Program::new(&memory, 128 * 1048576).is_err());
 }
-
 #[test]
 fn adjacent_guest_images_share_only_exact_immutable_snapshots() {
-    for component in [false, true] {
-        let mut manifest = Manifest::parse(text(false).as_bytes()).unwrap();
-        let (namespace, image, linear, entry) = if component {
-            manifest.runtime_profile = "component-v1".into();
-            (
-                "gamepkg:engine/host@0.1.0",
-                "draw-image",
-                "draw-image-linear",
-                "tick",
-            )
-        } else {
-            ("gamepkg", "draw_image", "draw_image_linear", "gamepkg_tick")
-        };
-        let call = |name, x| {
-            format!("f32.const {x} f32.const 0 f32.const 2 f32.const 1 i32.const 2 i32.const 1 i32.const 0 i32.const 8 call ${name} drop")
-        };
-        let wasm = wat::parse_str(format!(r#"(module
-          (import "{namespace}" "{image}" (func $image (param f32 f32 f32 f32 i32 i32 i32 i32) (result i32)))
-          (import "{namespace}" "{linear}" (func $linear (param f32 f32 f32 f32 i32 i32 i32 i32) (result i32)))
-          (memory (export "memory") 1)
-          (func (export "{entry}") (param i32 i64) (result i64)
-            {} {} i32.const 7 i32.const 255 i32.store8 {} i64.const 0))"#,
-            call("image", 0), call("linear", 1), call("image", 2))).unwrap();
-        let bytes = if component {
-            gamepkg::hostapi::componentize(wasm).unwrap()
-        } else {
-            wasm
-        };
-        let mut game = Game::from_bytes(&bytes, &manifest).unwrap();
-        game.step(0).unwrap();
-        let commands = &game.frame().commands;
-        assert_eq!(commands.len(), 3);
-        let gamepkg::drawing::Command::Image {
-            image: first,
-            x: 0.,
-            ..
-        } = &commands[0]
-        else {
-            panic!("first image")
-        };
-        let gamepkg::drawing::Command::LinearImage {
-            image: second,
-            x: 1.,
-            ..
-        } = &commands[1]
-        else {
-            panic!("linear image")
-        };
-        let gamepkg::drawing::Command::Image {
-            image: changed,
-            x: 2.,
-            ..
-        } = &commands[2]
-        else {
-            panic!("changed image")
-        };
-        assert!(Arc::ptr_eq(first, second));
-        assert!(!Arc::ptr_eq(first, changed));
-        assert_eq!(first.pixels(), &[0; 8]);
-        assert_eq!(changed.pixels(), &[0, 0, 0, 0, 0, 0, 0, 255]);
-        let retained = first.clone();
-        game.step(0).unwrap();
-        assert_eq!(retained.pixels(), &[0; 8]);
+    let (mut host, frames) = session();
+    let mut bytes = [2u32.to_le_bytes(), 1u32.to_le_bytes()].concat();
+    bytes.extend([0; 8]);
+    let a = u64::from_le_bytes(host.call(20, &bytes, 8).unwrap().try_into().unwrap());
+    bytes[15] = 255;
+    let b = u64::from_le_bytes(host.call(20, &bytes, 8).unwrap().try_into().unwrap());
+    let mut packet = [0u32.to_le_bytes(), 3u32.to_le_bytes()].concat();
+    for (id, linear, x) in [(a, false, 0.), (a, true, 1.), (b, false, 2.)] {
+        packet.extend(image_draw(id, u32::MAX, linear, x));
     }
+    host.call(22, &packet, 0).unwrap();
+    host.call(21, &a.to_le_bytes(), 0).unwrap();
+    host.call(21, &b.to_le_bytes(), 0).unwrap();
+    let frames = frames.lock().unwrap();
+    let draws = &frames[0].draws;
+    let first = draws[0].image.as_ref().unwrap();
+    let second = draws[1].image.as_ref().unwrap();
+    let changed = draws[2].image.as_ref().unwrap();
+    assert!(Arc::ptr_eq(first, second));
+    assert!(!Arc::ptr_eq(first, changed));
+    assert!(!draws[0].linear);
+    assert!(draws[1].linear);
+    assert_eq!(first.rgba, [0; 8]);
+    assert_eq!(changed.rgba, [0, 0, 0, 0, 0, 0, 0, 255]);
 }
 
 #[test]
@@ -232,24 +178,24 @@ fn unsigned_manifest_edits_cannot_grant_the_larger_profile() {
     for (name, bytes) in [
         (
             "thumbnail.png",
-            include_bytes!("../examples/minimal/thumbnail.png") as &[u8],
+            include_bytes!("fixtures/legacy-minimal/thumbnail.png") as &[u8],
         ),
-        ("LICENSE", include_bytes!("../examples/minimal/LICENSE")),
+        ("LICENSE", include_bytes!("fixtures/legacy-minimal/LICENSE")),
         (
             "CREDITS.md",
-            include_bytes!("../examples/minimal/CREDITS.md"),
+            include_bytes!("fixtures/legacy-minimal/CREDITS.md"),
         ),
         (
             "source/Cargo.toml",
-            include_bytes!("../examples/minimal/source/Cargo.toml"),
+            include_bytes!("fixtures/legacy-minimal/source/Cargo.toml"),
         ),
         (
             "source/Cargo.lock",
-            include_bytes!("../examples/minimal/source/Cargo.lock"),
+            include_bytes!("fixtures/legacy-minimal/source/Cargo.lock"),
         ),
         (
             "source/src/lib.rs",
-            include_bytes!("../examples/minimal/source/src/lib.rs"),
+            include_bytes!("fixtures/legacy-minimal/source/src/lib.rs"),
         ),
     ] {
         let output = recipe.join(name);

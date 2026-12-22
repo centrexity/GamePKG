@@ -40,6 +40,7 @@ impl Transaction {
     pub fn error(&self) -> Option<String> {
         self.service.error()
     }
+    #[cfg(feature = "gui")]
     pub(crate) fn is_empty(&self) -> bool {
         self.length == 0
     }

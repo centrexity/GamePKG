@@ -55,7 +55,10 @@ fn cli_import_deduplicates_signed_packages_and_preserves_sideloaded_assets() {
     for seed in [[1; 32], [2; 32]] {
         let path = root.path().join(format!("{}.gamepkg", seed[0]));
         gamepkg::pack::pack(
-            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/minimal")),
+            std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/legacy-minimal"
+            )),
             &path,
             &seed,
         )

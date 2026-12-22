@@ -94,7 +94,7 @@ fn zip_symlink_entries_and_non_utf8_filesystem_names_are_rejected() {
     {
         use std::os::unix::ffi::OsStringExt;
         let source = temp.path().join("source");
-        helper::write_fixture(&helper::fixture("examples/minimal"), &source);
+        helper::write_fixture(&helper::fixture("tests/fixtures/legacy-minimal"), &source);
         let invalid = source
             .join("assets")
             .join(std::ffi::OsString::from_vec(b"bad\xff.txt".to_vec()));
@@ -154,7 +154,7 @@ fn encoded_and_unicode_lookalikes_are_exact_keys_never_host_paths() {
 fn manifests_and_pool_references_cannot_turn_virtual_names_into_host_paths() {
     let base = fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/examples/minimal/manifest.toml"
+        "/tests/fixtures/legacy-minimal/manifest.toml"
     ))
     .unwrap();
     let manifest = Manifest::parse(&base).unwrap();
@@ -220,7 +220,7 @@ fn verified_embedded_and_shared_assets_never_escape_their_exact_signed_names() {
     let temp = tempfile::tempdir().unwrap();
     let outside = temp.path().join("secret");
     fs::write(&outside, b"host sentinel").unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     files.insert(
         "assets/%2e%2e/hello.txt".into(),
         b"literal encoded asset".to_vec(),

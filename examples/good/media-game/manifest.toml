@@ -1,12 +1,12 @@
 format_version = 1
+native_services = true
 id = "com.gamepkg.media"
 version = "0.1.0"
 lockfile_sha256 = "b92109230429b85405fc85971dc6779bb9816815e9d75f742d3077c667ffb923"
 shader_profile = "slang"
 
 [limits]
-recommended_memory_bytes = 8388608
-hard_memory_bytes = 16777216
+hard_memory_bytes = 536870912
 
 [permissions]
 input = true
@@ -14,8 +14,14 @@ audio = true
 save = false
 network = "none"
 
+
 [[shaders]]
-source = "shaders/texture.slang"
+source = "shaders/main.slang"
+entry = "vertexMain"
+stage = "vertex"
+
+[[shaders]]
+source = "shaders/main.slang"
 entry = "blueMain"
 stage = "fragment"
 
@@ -23,3 +29,26 @@ stage = "fragment"
 source = "shaders/main.slang"
 entry = "fragmentMain"
 stage = "fragment"
+
+[native_runtime.graphics]
+samples = 1
+
+[[native_runtime.graphics.pipelines]]
+vertex = {source = "shaders/main.slang", entry = "vertexMain", stage = "vertex"}
+fragment = {source = "shaders/main.slang", entry = "blueMain", stage = "fragment"}
+stride = 24
+attributes = [{format = "float32x4", offset = 0, shaderLocation = 0}, {format = "float32x2", offset = 16, shaderLocation = 1}]
+uniform_bytes = 64
+textures = ["2d"]
+depth_write = false
+depth_compare = "always"
+
+[[native_runtime.graphics.pipelines]]
+vertex = {source = "shaders/main.slang", entry = "vertexMain", stage = "vertex"}
+fragment = {source = "shaders/main.slang", entry = "fragmentMain", stage = "fragment"}
+stride = 24
+attributes = [{format = "float32x4", offset = 0, shaderLocation = 0}, {format = "float32x2", offset = 16, shaderLocation = 1}]
+uniform_bytes = 64
+textures = []
+depth_write = false
+depth_compare = "always"

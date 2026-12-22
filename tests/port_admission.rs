@@ -8,7 +8,7 @@ use gamepkg::port_host::admission::CheckedSources;
 #[test]
 fn source_snapshot_precedes_bindings_and_rejects_signed_service_bypasses() {
     let temp = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let valid = helper::sign(&files, temp.path());
     let mut package = gamepkg::archive::Package::open(&valid).unwrap();
     let sources = CheckedSources::verify(&mut package).unwrap();
@@ -32,7 +32,10 @@ fn exact_object_receipt_uses_private_audited_copies_and_detects_tampering() {
         process::Command,
     };
     let temp = tempfile::tempdir().unwrap();
-    let signed = helper::sign(&helper::fixture("examples/minimal"), temp.path());
+    let signed = helper::sign(
+        &helper::fixture("tests/fixtures/legacy-minimal"),
+        temp.path(),
+    );
     let sources =
         CheckedSources::verify(&mut gamepkg::archive::Package::open(&signed).unwrap()).unwrap();
     let source = temp.path().join("unit.c");

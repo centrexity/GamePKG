@@ -40,7 +40,7 @@ fn host_width_byte_order_and_layout_cannot_choose_the_save_format() {
         "fn x(v:u32) { <u32>::to_le_bytes(v); }",
     ] {
         let temp = tempfile::tempdir().unwrap();
-        let mut files = helper::fixture("examples/minimal");
+        let mut files = helper::fixture("tests/fixtures/legacy-minimal");
         files.insert(
             "source/src/lib.rs".into(),
             format!("pub fn game_tick(_:u32,_:u64)->u64 {{0}}\n{source}").into_bytes(),
@@ -76,7 +76,7 @@ fn fixed_width_encoding_and_usize_indexing_remain_valid() {
         "pub fn game_tick(_:u32,_:u64)->u64 { let bytes=core::primitive::i64::to_le_bytes(-1); core::primitive::i64::from_le_bytes(bytes) as u64 }",
         "pub fn game_tick(_:u32,_:u64)->u64 { let bytes=f32::to_be_bytes(1.5); f32::from_be_bytes(bytes) as u64 }",
     ] {
-        let temp=tempfile::tempdir().unwrap();let mut files=helper::fixture("examples/minimal");
+        let temp=tempfile::tempdir().unwrap();let mut files=helper::fixture("tests/fixtures/legacy-minimal");
         files.insert("source/src/lib.rs".into(),source.as_bytes().to_vec());
         let signed=helper::sign(&files,temp.path());
         verify_embedded(&mut Package::open(&signed).unwrap()).unwrap();
@@ -85,52 +85,47 @@ fn fixed_width_encoding_and_usize_indexing_remain_valid() {
 
 #[test]
 fn wasm_guest_has_fixed_word_size_and_little_endian_memory_on_every_host() {
-    let manifest = gamepkg::manifest::Manifest::parse(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/examples/minimal/manifest.toml"
-    )))
-    .unwrap();
     let bytes = wat::parse_str(
-        r#"(module (memory (export "memory") 1)
-        (func (export "gamepkg_tick") (param i32 i64) (result i64)
+        r#"(module (memory (export "memory") 1 1)
+        (func (export "game_service_entry")
             i32.const 0 i64.const 0x0102030405060708 i64.store
             i32.const 0 i32.load8_u i32.const 8 i32.ne if unreachable end
             i32.const 7 i32.load8_u i32.const 1 i32.ne if unreachable end
-            i32.const 0 i64.load i64.const 0x0102030405060708 i64.ne if unreachable end
-            i64.const 0x100000001))"#,
+            i32.const 0 i64.load i64.const 0x0102030405060708 i64.ne if unreachable end))"#,
     )
     .unwrap();
-    let mut game = gamepkg::runtime::Game::from_bytes(&bytes, &manifest).unwrap();
-    assert_eq!(game.step(0).unwrap(), 0x100000001);
-    let memory64=wat::parse_str(r#"(module (memory i64 1) (func (export "gamepkg_tick") (param i32 i64) (result i64) i64.const 0))"#).unwrap();
-    assert!(gamepkg::runtime::Game::from_bytes(&memory64, &manifest).is_err());
+    gamepkg::port_host::wasm::Program::new(&bytes, 65536)
+        .unwrap()
+        .run(|_, _, _| panic!("unexpected service"))
+        .unwrap();
+    let memory64 = wat::parse_str(
+        r#"(module (memory (export "memory") i64 1 1) (func (export "game_service_entry")))"#,
+    )
+    .unwrap();
+    assert!(gamepkg::port_host::wasm::Program::new(&memory64, 65536).is_err());
 }
 
 #[test]
 fn floating_arithmetic_has_canonical_nan_bits_and_relaxed_simd_is_denied() {
-    let manifest = gamepkg::manifest::Manifest::parse(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/examples/minimal/manifest.toml"
-    )))
-    .unwrap();
     let bytes = wat::parse_str(
-        r#"(module
-        (func (export "gamepkg_tick") (param i32 i64) (result i64)
-            local.get 0 f32.convert_i32_u f32.const 0 f32.div i32.reinterpret_f32
+        r#"(module (memory (export "memory") 1 1)
+        (func (export "game_service_entry")
+            f32.const 0 f32.const 0 f32.div i32.reinterpret_f32
             i32.const 0x7fc00000 i32.ne if unreachable end
-            local.get 0 f64.convert_i32_u f64.const 0 f64.div i64.reinterpret_f64
-            i64.const 0x7ff8000000000000 i64.ne if unreachable end
-            i64.const 42))"#,
+            f64.const 0 f64.const 0 f64.div i64.reinterpret_f64
+            i64.const 0x7ff8000000000000 i64.ne if unreachable end))"#,
     )
     .unwrap();
-    let mut game = gamepkg::runtime::Game::from_bytes(&bytes, &manifest).unwrap();
-    assert_eq!(game.step(0).unwrap(), 42);
+    gamepkg::port_host::wasm::Program::new(&bytes, 65536)
+        .unwrap()
+        .run(|_, _, _| panic!("unexpected service"))
+        .unwrap();
     let relaxed = wat::parse_str(
-        r#"(module
-        (func (export "gamepkg_tick") (param i32 i64) (result i64)
+        r#"(module (memory (export "memory") 1 1)
+        (func (export "game_service_entry")
             v128.const f32x4 0 0 0 0 v128.const f32x4 0 0 0 0
-            v128.const f32x4 0 0 0 0 f32x4.relaxed_madd drop i64.const 0))"#,
+            v128.const f32x4 0 0 0 0 f32x4.relaxed_madd drop))"#,
     )
     .unwrap();
-    assert!(gamepkg::runtime::Game::from_bytes(&relaxed, &manifest).is_err());
+    assert!(gamepkg::port_host::wasm::Program::new(&relaxed, 65536).is_err());
 }

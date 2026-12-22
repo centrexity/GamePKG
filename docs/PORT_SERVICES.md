@@ -17,7 +17,7 @@ sources so a changed SDK cannot reuse a stale source kit.
 
 ## Signed native runtime configuration
 
-GamePKG 0.4.4 normal Build/Play supports signed, address-free memory regions,
+GamePKG 0.5.0 normal Build/Play supports signed, address-free memory regions,
 reviewed worker entry tables and finite verified graphics pipeline recipes via
 `native_runtime`. See [NATIVE_CONFIGURATION.md](NATIVE_CONFIGURATION.md) for the
 manifest contract, bounds, receipt binding and actual launcher verification.

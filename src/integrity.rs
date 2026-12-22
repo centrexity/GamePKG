@@ -63,10 +63,16 @@ fn check_locked(root: &Path, id: &str) -> Result<String> {
     package.resolve_shared_assets(root)?;
     retain_package(root, &manifest, &root.join(format!("{id}.gamepkg")))?;
     crate::progress::load(root, &manifest.id, &manifest.creator_key)?;
+    let verified = crate::registry::installed_verified(root, id)?;
+    let wasm = crate::port_host::wasm::check_cached(root, &manifest, &verified.identity)?;
     let native = crate::native::cache_path(root, id)?;
     let is_native = crate::native::build_supported(&manifest) && native.exists();
     let path = if is_native {
         native
+    } else if wasm {
+        return Ok(format!(
+            "{id}: signed package, shared assets, play history and compiled game verified (wasm32)"
+        ));
     } else {
         crate::build::cache_path(root, id)?
     };
@@ -150,11 +156,18 @@ pub fn fix_target(root: &Path, id: &str, store: Option<&Path>) -> Result<String>
         let mut package = crate::archive::Package::open(&target)?;
         restored = store.repair_assets(root, &mut package)?;
     }
-    let manifest = crate::registry::installed_manifest(root, id)?;
-    if crate::native::build_supported(&manifest) {
-        crate::native::compile(root, id)?;
-    } else {
+    let verified = crate::registry::installed_verified(root, id)?;
+    let wasm = verified.manifest.supports_wasm_services()
+        && crate::port_host::wasm::cache_present(root, &verified.identity)?;
+    if crate::native::build_supported(&verified.manifest) {
+        if !wasm || crate::native::cache_path(root, id)?.exists() {
+            crate::native::compile(root, id)?;
+        }
+    } else if !wasm {
         crate::build::compile_for_repair(root, id, &_lock)?;
+    }
+    if wasm {
+        crate::port_host::wasm::build(root, id, false)?;
     }
     let result = check_locked(root, id)?;
     Ok(if store.is_some() {

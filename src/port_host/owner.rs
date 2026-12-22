@@ -333,7 +333,7 @@ pub struct Owner<B: Backend> {
     receipt: ExecutableReceipt,
 }
 /// Install the same capability grants in either process arrangement.
-pub(super) fn session<B: Backend>(
+pub fn session<B: Backend>(
     manifest: &crate::manifest::Manifest,
     backend: B,
     grants: Grants,
@@ -444,7 +444,7 @@ mod tests {
     fn game_main_stages_authenticated_assets_and_recorded_audio() {
         let root = tempfile::tempdir().unwrap();
         let recipe = root.path().join("recipe");
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal");
         for name in [
             "CREDITS.md",
             "LICENSE",
@@ -462,7 +462,7 @@ mod tests {
         std::fs::create_dir_all(recipe.join("source/src")).unwrap();
         std::fs::write(recipe.join("source/src/lib.rs"), "pub fn game_main() {} ").unwrap();
         let mut manifest = crate::manifest::Manifest::parse(include_bytes!(
-            "../../examples/minimal/manifest.toml"
+            "../../tests/fixtures/legacy-minimal/manifest.toml"
         ))
         .unwrap();
         manifest.native_services = true;
@@ -507,7 +507,9 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "gui", target_os = "linux", target_arch = "x86_64"))]
     struct TestBackend;
+    #[cfg(all(feature = "gui", target_os = "linux", target_arch = "x86_64"))]
     impl Backend for TestBackend {
         fn window(&mut self, _: super::super::WindowCommand) -> super::super::Result<()> {
             Ok(())
@@ -526,7 +528,7 @@ mod tests {
     #[test]
     fn hard_save_quota_cannot_be_raised_by_the_bootstrap() {
         let library = tempfile::tempdir().unwrap();
-        let base = include_str!("../../examples/minimal/manifest.toml");
+        let base = include_str!("../../tests/fixtures/legacy-minimal/manifest.toml");
         let manifest_text = format!("native_services = true\n{base}")
             .replace("save = false", "save = true")
             .replace("[limits]", "[limits]\nhard_save_bytes = 8388608");
@@ -542,7 +544,7 @@ mod tests {
     #[test]
     fn split_save_scopes_are_private_siblings_of_the_signed_scope() {
         let library = tempfile::tempdir().unwrap();
-        let base = include_str!("../../examples/minimal/manifest.toml");
+        let base = include_str!("../../tests/fixtures/legacy-minimal/manifest.toml");
         let manifest_text =
             format!("native_services = true\n{base}").replace("save = false", "save = true");
         let manifest = crate::manifest::Manifest::parse(manifest_text.as_bytes()).unwrap();

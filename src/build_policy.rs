@@ -24,16 +24,12 @@ mod tests {
                 .to_string()
                 .contains("requires migration"));
         }
-        let mut m =
-            crate::manifest::Manifest::parse(include_bytes!("../examples/minimal/manifest.toml"))
-                .unwrap();
+        let mut m = crate::manifest::Manifest::parse(include_bytes!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         m.builtin_engine = Some("port-owned-engine".into());
-        let error = crate::runtime::Game::from_bytes(b"not even a valid wasm module", &m)
-            .err()
-            .unwrap();
-        assert!(
-            error.to_string().contains("requires migration"),
-            "{error:#}"
-        );
+        assert!(!crate::native::play_supported(&m));
+        assert!(!crate::port_host::wasm::supported(&m));
     }
 }

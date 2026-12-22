@@ -1,10 +1,10 @@
 use crate::launch_options::SplitArgs;
-use crate::manifest::{Manifest, NativeGraphics};
+use crate::manifest::Manifest;
 #[cfg(target_os = "linux")]
 use crate::port_host::owner::VerifiedAssets;
 use crate::port_host::{
     admission::CheckedSources,
-    graphics::{textured_v1_recipe, textured_v2_recipe, PipelineRecipe, VerifiedPipelines},
+    graphics::prepare_for_manifest,
     preparation::{
         self, Artifact, Bootstrap, ExecutableReceipt, LocalLayout, Plan, Target,
         VerifiedExecutableBytes,
@@ -70,80 +70,6 @@ fn key(root: &Path, create: bool) -> Result<SigningKey> {
     ))
 }
 
-fn prepare_graphics(
-    root: &Path,
-    sources: &CheckedSources,
-    package: &crate::archive::Package,
-    settings: &crate::settings::Settings,
-) -> Result<Option<VerifiedPipelines>> {
-    let manifest = sources.manifest();
-    use eframe::wgpu;
-    let stage = |stage| {
-        manifest
-            .shaders
-            .iter()
-            .find(|shader| shader.stage == stage)
-            .cloned()
-            .context("missing native Slang stage")
-    };
-    if let Some(graphics) = manifest
-        .native_runtime
-        .as_ref()
-        .and_then(|c| c.graphics.as_ref())
-    {
-        graphics.validate(&manifest.shaders)?;
-        let recipes = graphics
-            .pipelines
-            .iter()
-            .map(|p| PipelineRecipe {
-                vertex: p.vertex.clone(),
-                fragment: p.fragment.clone(),
-                source_hashes: None,
-                stride: p.stride,
-                attributes: p.attributes.clone(),
-                uniform_bytes: p.uniform_bytes,
-                textures: p.textures.clone(),
-                blend: p.blend,
-                cull: p.cull,
-                depth_write: p.depth_write,
-                depth_compare: p.depth_compare,
-                raster: p.raster.clone(),
-                uniform_policy: p.uniform_policy.clone(),
-            })
-            .collect();
-        return VerifiedPipelines::prepare(
-            root,
-            sources,
-            package,
-            settings,
-            recipes,
-            graphics.samples,
-        )
-        .map(Some);
-    }
-    let recipe = match manifest.native_graphics {
-        Some(NativeGraphics::VertexColorV1) => PipelineRecipe {
-            vertex: stage("vertex")?,
-            fragment: stage("fragment")?,
-            source_hashes: None,
-            stride: 32,
-            attributes: wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4].to_vec(),
-            uniform_bytes: 64,
-            textures: Vec::new(),
-            blend: None,
-            cull: None,
-            depth_write: true,
-            depth_compare: wgpu::CompareFunction::LessEqual,
-            raster: Default::default(),
-            uniform_policy: Default::default(),
-        },
-        Some(NativeGraphics::TexturedV1) => textured_v1_recipe(),
-        Some(NativeGraphics::TexturedV2) => textured_v2_recipe(),
-        None => return Ok(None),
-    };
-    VerifiedPipelines::prepare(root, sources, package, settings, vec![recipe], 1).map(Some)
-}
-
 type SourceSnapshot = (
     CheckedSources,
     crate::archive::Package,
@@ -188,7 +114,7 @@ pub(super) fn build(root: &Path, id: &str, optimized: bool) -> Result<()> {
     let path = super::cache_path_for_identity(root, &identity, sources.manifest());
     let plan = plan(sources.manifest())?.with_optimized_runtime(optimized);
     let pipelines = if sources.manifest().has_native_graphics() {
-        prepare_graphics(root, &sources, &package, &crate::settings::load()?)?
+        prepare_for_manifest(root, &sources, &package, &crate::settings::load()?)?
     } else {
         None
     };
@@ -375,7 +301,7 @@ pub(super) fn play_entry_authenticated(
         required_memory.div_ceil(1048576),
         instances
     );
-    let roms = selected_roms(root, &manifest, supplied)?;
+    let roms = crate::rom_selections::open_selected(root, &manifest, supplied)?;
     let base_options = NativeLaunch {
         graphics,
         split,
@@ -478,38 +404,6 @@ pub(super) fn play_entry_authenticated(
     Ok(())
 }
 
-fn selected_roms(root: &Path, manifest: &Manifest, supplied: &[PathBuf]) -> Result<Vec<fs::File>> {
-    let remembered;
-    let paths = if supplied.is_empty() {
-        remembered = crate::rom_selections::load(root, manifest)?
-            .into_iter()
-            .filter(|path| !path.trim().is_empty())
-            .map(PathBuf::from)
-            .collect::<Vec<_>>();
-        &remembered
-    } else {
-        supplied
-    };
-    ensure!(
-        paths.len() == manifest.required_rom_count(),
-        "select the required ROM in the library or supply it with --rom"
-    );
-    paths
-        .iter()
-        .enumerate()
-        .map(|(index, path)| {
-            let file = crate::files::open_regular(path, crate::files::MAX_NATIVE_ROM_BYTES, true)
-                .with_context(|| format!("unable to open selected ROM {}", index + 1))?;
-            ensure!(
-                file.metadata()?.len() != 0,
-                "selected ROM {} is empty",
-                index + 1
-            );
-            Ok(file)
-        })
-        .collect()
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests {
     use super::*;
@@ -537,7 +431,7 @@ mod linux_tests {
     fn install_recipe(root: &Path, id: &str, source: &str, profile: &str) {
         let recipe = root.join("recipe");
         fs::create_dir_all(recipe.join("source/src")).unwrap();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal");
         for file in [
             "CREDITS.md",
             "LICENSE",
@@ -548,8 +442,8 @@ mod linux_tests {
         ] {
             fs::copy(fixture.join(file), recipe.join(file)).unwrap();
         }
-        let manifest =
-            include_str!("../../examples/minimal/manifest.toml").replace("com.gamepkg.minimal", id);
+        let manifest = include_str!("../../tests/fixtures/legacy-minimal/manifest.toml")
+            .replace("com.gamepkg.minimal", id);
         fs::write(recipe.join("manifest.toml"), format!("{profile}{manifest}")).unwrap();
         fs::write(recipe.join("source/src/lib.rs"), source).unwrap();
         let package = root.join(format!("{id}.fixture.gamepkg"));
@@ -947,7 +841,7 @@ mod linux_tests {
         let recipe = temp.path().join("recipe");
         fs::create_dir_all(recipe.join("source/src")).unwrap();
         fs::create_dir(recipe.join("shaders")).unwrap();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal");
         for file in [
             "CREDITS.md",
             "LICENSE",
@@ -1060,7 +954,7 @@ mod linux_tests {
         let root = &temp.path().join("library");
         let recipe = temp.path().join("recipe");
         fs::create_dir_all(recipe.join("source/src")).unwrap();
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal");
         for file in [
             "CREDITS.md",
             "LICENSE",
@@ -1071,7 +965,7 @@ mod linux_tests {
         ] {
             fs::copy(fixture.join(file), recipe.join(file)).unwrap();
         }
-        let original = include_str!("../../examples/minimal/manifest.toml")
+        let original = include_str!("../../tests/fixtures/legacy-minimal/manifest.toml")
             .replace("com.gamepkg.minimal", "com.gamepkg.game-data-test")
             .replace(
                 "hard_memory_bytes = 16777216",

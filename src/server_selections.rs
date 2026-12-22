@@ -228,8 +228,10 @@ pub(crate) fn effective(root: &Path, manifest: &Manifest) -> Result<(Permissions
 mod tests {
     use super::*;
     fn manifest() -> Manifest {
-        let mut manifest =
-            Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap();
+        let mut manifest = Manifest::parse(include_bytes!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         manifest.permissions.network = true;
         manifest.permissions.audio = true;
         manifest.permissions.save = true;

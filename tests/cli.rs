@@ -37,7 +37,7 @@ fn cli_pack_verify_and_asset_roundtrip() {
     let output = Command::new(exe)
         .args([
             "pack",
-            concat!(env!("CARGO_MANIFEST_DIR"), "/examples/minimal"),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/legacy-minimal"),
             "-o",
         ])
         .arg(&package)

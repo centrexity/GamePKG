@@ -4,6 +4,7 @@ mod app_updates;
 mod drops;
 mod game_colors;
 mod game_page;
+#[cfg(test)]
 mod input;
 mod library;
 mod library_view;
@@ -11,11 +12,13 @@ pub(crate) mod linear_sprites;
 mod multiplayer;
 mod processes;
 mod rom_picker;
+#[cfg(test)]
 mod source_input;
+#[cfg(test)]
 mod sprites;
 mod storage;
 mod theme;
-mod user_files;
+#[cfg(test)]
 mod window_control;
 use std::{
     collections::{HashMap, HashSet},
@@ -32,7 +35,6 @@ enum Work {
     NetworkSaved(String, crate::server_selections::Selection),
     Store(crate::store::Bundle),
     Preview(Vec<Vec<u8>>),
-    Game(Box<crate::runtime::Game>),
     Package(crate::manifest::Manifest),
     Update(crate::manifest::Manifest, tempfile::NamedTempFile),
     RomPicked(rom_picker::Selection),
@@ -43,12 +45,6 @@ enum Work {
 }
 #[derive(Default)]
 pub struct App {
-    gl: Option<std::sync::Arc<eframe::glow::Context>>,
-    gpu: Option<std::sync::Arc<crate::gpu::Renderer>>,
-    vulkan_state: Option<eframe::egui_wgpu::RenderState>,
-    vulkan: Option<std::sync::Arc<crate::gpu_vulkan::Renderer>>,
-    sprite_textures: sprites::Cache,
-    linear_sprites: linear_sprites::Cache,
     applied_settings: Option<crate::settings::Settings>,
     updates: crate::updates::Monitor,
     source: String,
@@ -84,24 +80,8 @@ pub struct App {
     support_copied: Option<String>,
     brand_icon: Option<egui::TextureHandle>,
     settings_draft: crate::settings::Settings,
-    player: Option<Box<crate::runtime::Game>>,
-    user_files: user_files::Picker,
     game_window: bool,
-    game_window_closing: bool,
-    window_preferences: Option<crate::window_preferences::Session>,
-    startup_vsync: Option<bool>,
-    startup_presentation: Option<crate::window_control::PresentationMode>,
-    window_preferences_active: bool,
-    pending_window_maximize: bool,
-    source_input: source_input::Capture,
-    source_window: window_control::Controller,
     game_processes: Vec<(String, std::process::Child)>,
-    next_frame: Option<std::time::Instant>,
-    pending_input: u32,
-    input_devices: input::Devices,
-    keyboard: input::Keyboard,
-    audio_player: Option<crate::audio::Player>,
-    audio_error: String,
     status: String,
     result: Option<mpsc::Receiver<Result<Work, String>>>,
     manifest: Option<crate::manifest::Manifest>,
@@ -116,6 +96,7 @@ pub struct App {
     icons: HashMap<String, egui::TextureHandle>,
     package_notices: HashMap<String, String>,
     built: HashSet<String>,
+    wasm_built: HashSet<String>,
     history: HashMap<String, crate::progress::Record>,
     usage: HashMap<String, crate::storage::Usage>,
     library_space: Option<crate::storage::Space>,
@@ -124,99 +105,6 @@ pub struct App {
     preview: Option<(Vec<Vec<u8>>, std::time::Instant, egui::TextureHandle)>,
 }
 impl App {
-    pub fn set_window_preferences(&mut self, session: Option<crate::window_preferences::Session>) {
-        self.startup_vsync = session
-            .as_ref()
-            .filter(|_| self.game_window)
-            .map(|session| session.preferences.vsync);
-        self.startup_presentation = session
-            .as_ref()
-            .filter(|_| self.game_window)
-            .map(|session| session.preferences.presentation());
-        self.pending_window_maximize = session
-            .as_ref()
-            .is_some_and(|session| session.preferences.maximized);
-        self.window_preferences = session;
-    }
-    fn observe_window_preferences(&mut self, ctx: &egui::Context, restoring_maximize: bool) {
-        let requested = self
-            .player
-            .as_ref()
-            .map(|game| game.window_state())
-            .unwrap_or_default();
-        let settled = !self.source_window.resize_pending(ctx, requested);
-        if self.window_preferences_active {
-            if let Some(session) = self.window_preferences.as_mut() {
-                if let Some(mode) = requested.presentation {
-                    session.preferences.set_presentation(mode);
-                } else if let Some(vsync) = requested.vsync {
-                    session.preferences.set_vsync(vsync);
-                }
-            }
-        }
-        let confirmation = if settled {
-            self.source_window.take_confirmation()
-        } else {
-            None
-        };
-        let actual_fullscreen = ctx.input(|input| input.viewport().fullscreen);
-        if let (Some((normal, maximized)), Some(session)) = (
-            confirmation.or_else(|| self.source_window.preview_preferences()),
-            self.window_preferences.as_mut(),
-        ) {
-            let native_scale = ctx.pixels_per_point() / ctx.zoom_factor();
-            let width = (normal[0] as f32 / native_scale).round();
-            let height = (normal[1] as f32 / native_scale).round();
-            if (320.0..=10000.0).contains(&width) && (240.0..=10000.0).contains(&height) {
-                session.preferences.width = width as u32;
-                session.preferences.height = height as u32;
-                session.preferences.maximized = maximized;
-                if let Some(fullscreen) = actual_fullscreen {
-                    session.preferences.fullscreen = fullscreen;
-                }
-            }
-        }
-        if self.window_preferences_active
-            && settled
-            && !self.game_window_closing
-            && requested.resize_origin.is_none()
-        {
-            if let Some(session) = &mut self.window_preferences {
-                let zoom = ctx.zoom_factor();
-                ctx.input(|input| {
-                    let viewport = input.viewport();
-                    session.preferences.observe(
-                        if restoring_maximize {
-                            None
-                        } else {
-                            viewport
-                                .inner_rect
-                                .map(|rect| [rect.width() * zoom, rect.height() * zoom])
-                        },
-                        viewport.fullscreen,
-                        if restoring_maximize {
-                            None
-                        } else {
-                            viewport.maximized
-                        },
-                        viewport.minimized.unwrap_or(false),
-                    );
-                });
-            }
-        }
-    }
-    fn persist_window_preferences(&mut self) {
-        if self.window_preferences_active {
-            if let Some(session) = &mut self.window_preferences {
-                if let Err(error) = session.persist() {
-                    eprintln!("Unable to save game window settings: {error:#}");
-                }
-            }
-        }
-    }
-    pub fn set_vulkan(&mut self, state: Option<eframe::egui_wgpu::RenderState>) {
-        self.vulkan_state = state;
-    }
     pub fn open_support(&mut self) {
         self.show_add = false;
         self.show_support = true;
@@ -224,13 +112,8 @@ impl App {
         self.preview = None;
         self.support_copied = None;
     }
-    pub fn set_native_display(&mut self, _: &eframe::CreationContext<'_>) {}
-    pub fn new(play: Option<String>, gl: Option<std::sync::Arc<eframe::glow::Context>>) -> Self {
-        let mut app = Self {
-            game_window: play.is_some(),
-            gl,
-            ..Self::default()
-        };
+    pub fn new() -> Self {
+        let mut app = Self::default();
         match crate::settings::load() {
             Ok(settings) => {
                 app.applied_settings = Some(settings.clone());
@@ -246,19 +129,6 @@ impl App {
             }
         };
         app.start_app_update_check();
-        if let Some(id) = play {
-            app.begin_work(move || {
-                let root = crate::registry::default_root()?;
-                let manifest = crate::registry::installed_signed_identity(&root, &id)?;
-                let paths = crate::rom_selections::load(&root, &manifest)?
-                    .into_iter()
-                    .map(PathBuf::from)
-                    .collect::<Vec<_>>();
-                Ok(Work::Game(Box::new(crate::runtime::Game::load_target(
-                    &root, &id, &paths,
-                )?)))
-            });
-        }
         app
     }
     fn sync_rom_selection(&mut self, root: &std::path::Path) {
@@ -339,6 +209,7 @@ impl App {
                     self.icons.clear();
                     self.package_notices.clear();
                     self.built.clear();
+                    self.wasm_built.clear();
                     self.rom_paths.clear();
                     self.data_paths.clear();
                     self.history.clear();
@@ -353,6 +224,7 @@ impl App {
                         data,
                         roms,
                         built,
+                        wasm_built,
                         notice,
                         icon,
                         errors,
@@ -372,6 +244,9 @@ impl App {
                     }
                     if let Some(paths) = roms {
                         self.rom_paths.insert(id.clone(), paths);
+                    }
+                    if wasm_built {
+                        self.wasm_built.insert(id.clone());
                     }
                     if built {
                         self.built.insert(id.clone());
@@ -430,6 +305,7 @@ impl App {
         self.icons.clear();
         self.package_notices.clear();
         self.built.clear();
+        self.wasm_built.clear();
         if let Some(error) = error {
             self.status = error;
         }
@@ -480,49 +356,7 @@ impl App {
     }
 }
 impl eframe::App for App {
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        if let Some(game) = self.player.as_mut() {
-            let _ = game.finish();
-        }
-        self.persist_window_preferences();
-    }
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        // Some window managers ignore maximization during window creation.
-        // Restore once after mapping; subsequent window controls belong to the user.
-        let restoring_maximize = self.pending_window_maximize
-            && ctx.input(|input| {
-                input.focused
-                    && input.viewport().inner_rect.is_some()
-                    && input.viewport().fullscreen == Some(false)
-            });
-        if restoring_maximize {
-            self.pending_window_maximize = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-        }
-        self.user_files.tick(self.player.as_deref_mut(), ctx);
-        let file_dialog_open = self.user_files.is_open();
-        egui_winit::gamepkg_input::enable(
-            ctx.viewport_id(),
-            !self.game_window_closing
-                && !file_dialog_open
-                && self
-                    .player
-                    .as_ref()
-                    .is_some_and(|game| game.input_events_allowed()),
-            ctx.input(|i| i.focused) && !file_dialog_open,
-        );
-        egui_winit::gamepkg_input::enable_surface(
-            ctx.viewport_id(),
-            self.player
-                .as_ref()
-                .is_some_and(|game| game.input_events_allowed()),
-        );
-        // Closing a viewport can schedule one more update. Do not reopen the
-        // loading/error UI after an orderly in-game Quit has saved the session.
-        if self.game_window_closing {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        }
         self.poll_library(ctx);
         if let Some(snapshot) = self.storage_scanner.poll() {
             self.library_space = snapshot.space;
@@ -612,107 +446,6 @@ impl eframe::App for App {
                             );
                             self.preview = Some((frames, std::time::Instant::now(), texture));
                             self.status = "Preview ready.".into();
-                        }
-                        Ok(Work::Game(mut game)) => {
-                            self.preview = None;
-                            self.gpu = None;
-                            self.vulkan = None;
-                            if let Some(state) = self
-                                .vulkan_state
-                                .as_ref()
-                                .filter(|_| !game.shader_sources.is_empty())
-                            {
-                                match crate::gpu_vulkan::Renderer::new(state, &game.shader_sources)
-                                {
-                                    Ok(renderer) => {
-                                        self.vulkan = Some(std::sync::Arc::new(renderer))
-                                    }
-                                    Err(error) => {
-                                        self.status = format!("Unable to play: {error:#}");
-                                        return;
-                                    }
-                                }
-                            }
-                            if !game.shader_sources.is_empty() && self.vulkan_state.is_none() {
-                                let renderer = self
-                                    .gl
-                                    .clone()
-                                    .ok_or_else(|| anyhow::anyhow!("OpenGL renderer unavailable"))
-                                    .and_then(|gl| {
-                                        crate::gpu::Renderer::new(gl, &game.shader_sources)
-                                    });
-                                match renderer {
-                                    Ok(renderer) => self.gpu = Some(std::sync::Arc::new(renderer)),
-                                    Err(error) => {
-                                        self.status = format!("Unable to play: {error:#}");
-                                        return;
-                                    }
-                                }
-                            }
-                            self.next_frame = None;
-                            if let Some(audio) = &self.audio_player {
-                                audio.clear();
-                            }
-                            self.pending_input = 0;
-                            self.audio_player = None;
-                            self.audio_error.clear();
-                            let recorded_audio = game.has_recorded_audio();
-                            if game.audio_allowed {
-                                match crate::settings::load() {
-                                    Ok(settings)
-                                        if recorded_audio
-                                            || (!settings.mute_audio
-                                                && settings.audio_volume > 0) =>
-                                    {
-                                        let volume = if settings.mute_audio {
-                                            0
-                                        } else {
-                                            settings.audio_volume
-                                        };
-                                        match crate::audio::Player::new(volume) {
-                                            Ok(player) => self.audio_player = Some(player),
-                                            Err(error) if volume > 0 => {
-                                                self.audio_error =
-                                                    format!("Sound unavailable: {error:#}")
-                                            }
-                                            Err(_) => {}
-                                        }
-                                    }
-                                    Ok(_) => {}
-                                    Err(error) => {
-                                        self.audio_error = format!("Sound disabled: {error:#}")
-                                    }
-                                }
-                            }
-                            if let Err(error) = game.background_player() {
-                                self.status = format!("Unable to play: {error:#}");
-                                return;
-                            }
-                            if let Some(audio) = &self.audio_player {
-                                match game.effect_playback() {
-                                    Ok(Some(playback)) => {
-                                        if !audio.original_source(Some(playback)) {
-                                            self.status =
-                                                "Unable to attach recorded-audio output".into();
-                                            self.audio_player = None;
-                                            return;
-                                        }
-                                        game.attach_effect_output(audio.effect_publisher());
-                                    }
-                                    Ok(None) => {}
-                                    Err(error) => {
-                                        self.status =
-                                            format!("Unable to prepare recorded audio: {error:#}");
-                                        self.audio_player = None;
-                                        return;
-                                    }
-                                }
-                            }
-                            self.selected_game = Some(game.id.clone());
-                            self.source_window.release(ctx);
-                            self.window_preferences_active = self.game_window;
-                            game.enable_user_files();
-                            self.player = Some(game);
                         }
                         Ok(Work::Package(m)) => {
                             self.show_add = false;
@@ -807,7 +540,7 @@ impl eframe::App for App {
                     }
                 });
         }
-        if self.player.is_none() && self.result.is_none() && !self.show_settings {
+        if self.result.is_none() && !self.show_settings {
             if let (Some(settings), Ok(root)) =
                 (&self.applied_settings, crate::registry::default_root())
             {
@@ -822,374 +555,6 @@ impl eframe::App for App {
                     if self.updates.checking() { 1 } else { 60 },
                 ));
             }
-        }
-        if self.player.is_none() {
-            self.input_devices.reset();
-            self.keyboard.reset();
-            self.source_input = Default::default();
-            self.sprite_textures.finish(0);
-            self.linear_sprites.clear();
-        }
-        if let Some(game) = self.player.as_mut() {
-            let mut image_count = 0;
-            let mut linear_count = 0;
-            let mut failure = None;
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
-                .show(ctx, |ui| {
-                    let keyboard = ctx.input(|i| self.keyboard.poll(i));
-                    let device_input = self.input_devices.poll(ui, false);
-                    let input = if ctx.input(|i| i.focused) && !file_dialog_open {
-                        keyboard | device_input
-                    } else {
-                        self.pending_input = 0;
-                        0
-                    };
-                    if game.input_events_allowed() {
-                        let scale = (ui.available_width() / 640.0)
-                            .min(ui.available_height() / 480.0)
-                            .max(0.0);
-                        let rect = egui::Rect::from_center_size(
-                            ui.max_rect().center(),
-                            egui::vec2(640.0 * scale, 480.0 * scale),
-                        );
-                        let events = egui_winit::gamepkg_input::take(ctx.viewport_id());
-                        let release = ctx.input(window_control::release_requested);
-                        self.source_input.confine(self.source_window.confined());
-                        let captured = if release {
-                            self.source_input = Default::default();
-                            vec![crate::input_events::Event::RESET]
-                        } else {
-                            self.source_input.translate(
-                                &events,
-                                rect,
-                                ctx.pixels_per_point(),
-                                ctx.input(|i| i.focused) && !file_dialog_open,
-                            )
-                        };
-                        for event in captured {
-                            if let Err(error) = game.input_event(event) {
-                                failure = Some(format!("Game input failed: {error:#}"));
-                                break;
-                            }
-                        }
-                    }
-                    game.observe_fullscreen(ctx.input(|i| i.viewport().fullscreen));
-                    game.observe_window_vsync(self.startup_vsync);
-                    game.observe_window_presentation(self.startup_presentation);
-                    let physical_scale = ctx.pixels_per_point();
-                    game.observe_window_size(if self.game_window {
-                        ctx.input(|input| {
-                            let viewport = input.viewport();
-                            if viewport.minimized == Some(true) {
-                                return None;
-                            }
-                            viewport.inner_rect.and_then(|rect| {
-                                let size = rect.size() * physical_scale;
-                                if size.x.is_finite() && size.y.is_finite()
-                                    && (1.0..=65535.0).contains(&size.x)
-                                    && (1.0..=65535.0).contains(&size.y)
-                                {
-                                    Some([size.x.round() as u32, size.y.round() as u32])
-                                } else { None }
-                            })
-                        })
-                    } else { None });
-                    self.pending_input |= input & 0xf00ff;
-                    let now = std::time::Instant::now();
-                    if self.next_frame.is_none_or(|next| now >= next) {
-                        match game.step(self.pending_input | (input & 0xf0ff00)) {
-                            Err(e) => failure = Some(format!("Game stopped: {e:#}")),
-                            Ok(_) => {
-                                if let Some(audio) = &self.audio_player {
-                                    for chunk in game
-                                        .audio_frame()
-                                        .chunks(1600 * game.audio_channels() as usize)
-                                    {
-                                        audio.submit_channels(chunk, game.audio_channels());
-                                    }
-                                }
-                            }
-                        }
-                        self.pending_input = 0;
-                        self.next_frame = Some(now + std::time::Duration::from_millis(16));
-                    }
-                    if let Some(url) = game.take_homepage_url() {
-                        if !file_dialog_open && ctx.input(|input| input.focused) {
-                            ctx.open_url(egui::OpenUrl::new_tab(url));
-                        }
-                    }
-                    if let Some(session)=&self.window_preferences {
-                        let native_scale=ctx.pixels_per_point()/ctx.zoom_factor();
-                        self.source_window.normal_size([
-                            (session.preferences.width as f32*native_scale).round() as u32,
-                            (session.preferences.height as f32*native_scale).round() as u32,
-                        ]);
-                    }
-                    self.source_window
-                        .apply(ctx, game.window_state(), file_dialog_open);
-                    if let Some(error) = self.audio_player.as_ref().and_then(|a| a.error()) {
-                        self.audio_error = format!("Sound stopped: {error}");
-                        self.audio_player = None;
-                    }
-                    if game.custom_renderer {
-                        let scale = (ui.available_width() / 640.0)
-                            .min(ui.available_height() / 480.0)
-                            .max(0.0);
-                        let display_size = egui::vec2(640.0 * scale, 480.0 * scale);
-                        let rect =
-                            egui::Rect::from_center_size(ui.max_rect().center(), display_size);
-                        let image_scale = egui::vec2(rect.width() / 640.0, rect.height() / 480.0);
-                        let painter = ui.painter_at(rect);
-                        let color = game_colors::packed;
-                        painter.rect_filled(
-                            rect,
-                            0.0,
-                            color(game.frame().background.unwrap_or(0x10171dff)),
-                        );
-                        let mut drawing_clip = rect;
-                        for command in &game.frame().commands {
-                            if let crate::drawing::Command::Clip { rect: clip } = command {
-                                drawing_clip = clip
-                                    .map(|[x, y, w, h]| {
-                                        egui::Rect::from_min_size(
-                                            rect.min
-                                                + egui::vec2(x * image_scale.x, y * image_scale.y),
-                                            egui::vec2(w * image_scale.x, h * image_scale.y),
-                                        )
-                                    })
-                                    .unwrap_or(rect)
-                                    .intersect(rect);
-                                continue;
-                            }
-                            if !drawing_clip.is_positive() {
-                                continue;
-                            }
-                            let painter = painter.with_clip_rect(drawing_clip);
-                            match *command {
-                                crate::drawing::Command::Clip { .. } => {
-                                    unreachable!("clip handled before drawing")
-                                }
-                                crate::drawing::Command::Image {
-                                    x,
-                                    y,
-                                    width,
-                                    height,
-                                    ref image,
-                                }
-                                | crate::drawing::Command::LinearImage {
-                                    x,
-                                    y,
-                                    width,
-                                    height,
-                                    ref image,
-                                }
-                                | crate::drawing::Command::StraightLinearImage {x,y,width,height,ref image} => {
-                                    if matches!(
-                                        command,
-                                        crate::drawing::Command::LinearImage { .. } | crate::drawing::Command::StraightLinearImage {..}
-                                    ) {
-                                        let bounds=[x,y,width,height];
-                                        match self.linear_sprites.callback(
-                                            linear_count,
-                                            (image,matches!(command,crate::drawing::Command::StraightLinearImage{..})),
-                                            bounds,
-                                            (rect,ctx.pixels_per_point()),
-                                            self.vulkan_state.as_ref(),
-                                            self.gl.as_ref(),
-                                        ) {
-                                            Ok(callback) => painter.add(callback),
-                                            Err(error) => {
-                                                failure = Some(format!(
-                                                    "Unable to draw game sprite: {error:#}"
-                                                ));
-                                                return;
-                                            }
-                                        };
-                                        linear_count += 1;
-                                        continue;
-                                    }
-                                    let texture = self.sprite_textures.texture(
-                                        ctx,
-                                        image_count,
-                                        image,
-                                        matches!(
-                                            command,
-                                            crate::drawing::Command::LinearImage { .. } | crate::drawing::Command::StraightLinearImage {..}
-                                        ),
-                                    );
-                                    image_count += 1;
-                                    let image_rect = egui::Rect::from_min_size(
-                                        rect.min + egui::vec2(x * image_scale.x, y * image_scale.y),
-                                        egui::vec2(width * image_scale.x, height * image_scale.y),
-                                    );
-                                    let image_rect = if image.size() == [1, 1] {
-                                        sprites::single_texel_bounds(
-                                            image_rect,
-                                            ctx.pixels_per_point(),
-                                        )
-                                    } else {
-                                        image_rect
-                                    };
-                                    painter.image(
-                                        texture,
-                                        image_rect,
-                                        egui::Rect::from_min_max(
-                                            egui::Pos2::ZERO,
-                                            egui::pos2(1.0, 1.0),
-                                        ),
-                                        egui::Color32::WHITE,
-                                    );
-                                }
-                                crate::drawing::Command::ShaderImage { index, ref image } => {
-                                    if let Some(renderer) = &self.vulkan {
-                                        if let Some(callback) =
-                                            renderer.callback(rect, index, Some(image))
-                                        {
-                                            painter.add(callback);
-                                        }
-                                    }
-                                    if let Some(renderer) = &self.gpu {
-                                        let renderer = renderer.clone();
-                                        let image = image.clone();
-                                        painter.add(egui::PaintCallback {
-                                            rect,
-                                            callback: std::sync::Arc::new(
-                                                eframe::egui_glow::CallbackFn::new(move |_, _| {
-                                                    renderer.paint_image(index, Some(&image))
-                                                }),
-                                            ),
-                                        });
-                                    }
-                                }
-                                crate::drawing::Command::Shader { index } => {
-                                    if let Some(renderer) = &self.vulkan {
-                                        if let Some(callback) = renderer.callback(rect, index, None)
-                                        {
-                                            painter.add(callback);
-                                        }
-                                    }
-                                    if let Some(renderer) = &self.gpu {
-                                        let renderer = renderer.clone();
-                                        painter.add(egui::PaintCallback {
-                                            rect,
-                                            callback: std::sync::Arc::new(
-                                                eframe::egui_glow::CallbackFn::new(move |_, _| {
-                                                    renderer.paint(index)
-                                                }),
-                                            ),
-                                        });
-                                    }
-                                }
-                                crate::drawing::Command::Rect {
-                                    x,
-                                    y,
-                                    width,
-                                    height,
-                                    rgba,
-                                } => {
-                                    let covered = linear_sprites::solid_rectangle(
-                                        [x, y, width, height], rect, ctx.pixels_per_point(),
-                                    );
-                                    if covered.is_positive() {
-                                        painter.rect_filled(covered, 0.0, color(rgba));
-                                    }
-                                }
-                                crate::drawing::Command::Circle { x, y, radius, rgba } => {
-                                    painter.circle_filled(
-                                        rect.min + egui::vec2(x * scale, y * scale),
-                                        radius * scale,
-                                        color(rgba),
-                                    );
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    let size = ui.available_width().min(ui.available_height()).max(0.0);
-                    let rect = egui::Rect::from_center_size(
-                        ui.max_rect().center(),
-                        egui::vec2(size, size),
-                    );
-                    let painter = ui.painter_at(rect);
-                    let cell = size / 16.0;
-                    painter.rect_filled(rect, 0.0_f32, egui::Color32::from_rgb(16, 23, 29));
-                    for n in 0..=16 {
-                        let v = n as f32 * cell;
-                        painter.line_segment(
-                            [
-                                rect.min + egui::vec2(v, 0.0),
-                                rect.min + egui::vec2(v, size),
-                            ],
-                            egui::Stroke::new(1.0_f32, egui::Color32::from_gray(45)),
-                        );
-                        painter.line_segment(
-                            [
-                                rect.min + egui::vec2(0.0, v),
-                                rect.min + egui::vec2(size, v),
-                            ],
-                            egui::Stroke::new(1.0_f32, egui::Color32::from_gray(45)),
-                        );
-                    }
-                    let position = |(x, y): (u8, u8)| {
-                        rect.min
-                            + egui::vec2(
-                                (x.min(15) as f32 + 0.5) * cell,
-                                (y.min(15) as f32 + 0.5) * cell,
-                            )
-                    };
-                    painter.circle_filled(
-                        position(game.target()),
-                        cell * 0.28,
-                        egui::Color32::YELLOW,
-                    );
-                    painter.circle_filled(
-                        position(game.player()),
-                        cell * 0.35,
-                        egui::Color32::from_rgb(100, 220, 180),
-                    );
-                });
-            self.sprite_textures.finish(image_count);
-            self.linear_sprites.finish(linear_count);
-            self.observe_window_preferences(ctx, restoring_maximize);
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
-            let exited = self.player.as_ref().is_some_and(|game| game.exited());
-            if failure.is_some() || exited {
-                self.source_window.release(ctx);
-                if let Some(game) = &mut self.player {
-                    if let Err(e) = game.finish() {
-                        record_shutdown_error(&mut failure, &format!("{e:#}"));
-                    }
-                }
-                if self.game_window && failure.is_none() {
-                    self.persist_window_preferences();
-                    self.game_window_closing = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                self.player = None;
-                self.loaded = false;
-                self.gpu = None;
-                self.vulkan = None;
-                self.audio_player = None;
-            }
-            if let Some(e) = failure {
-                self.status = e;
-            }
-            return;
-        }
-        if self.game_window {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
-                .show(ctx, |_| {});
-            if self.result.is_none() {
-                rfd::MessageDialog::new()
-                    .set_title("Unable to play game")
-                    .set_description(&self.status)
-                    .set_level(rfd::MessageLevel::Error)
-                    .show();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            return;
         }
         if self.brand_icon.is_none() {
             let icon = window_icon();
@@ -1596,6 +961,7 @@ pub fn window_icon() -> egui::IconData {
     }
 }
 
+#[cfg(test)]
 fn record_shutdown_error(failure: &mut Option<String>, detail: &str) {
     match failure {
         Some(primary) if primary.contains(detail) => {}
@@ -1621,8 +987,10 @@ mod rom_selection_tests {
     fn scope_survives_version_updates_but_changes_for_creators_and_libraries() {
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
-        let mut m: crate::manifest::Manifest =
-            toml::from_str(include_str!("../examples/minimal/manifest.toml")).unwrap();
+        let mut m: crate::manifest::Manifest = toml::from_str(include_str!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         let first = rom_identity(a.path(), &m);
         m.version = "99.0.0".into();
         assert_eq!(first, rom_identity(a.path(), &m));
@@ -1672,8 +1040,10 @@ mod async_library_tests {
         let (started, starts) = mpsc::channel();
         let (release, released) = mpsc::channel();
         let released = Arc::new(Mutex::new(released));
-        let manifest: crate::manifest::Manifest =
-            toml::from_str(include_str!("../examples/minimal/manifest.toml")).unwrap();
+        let manifest: crate::manifest::Manifest = toml::from_str(include_str!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         let id = manifest.id.clone();
         let compute = move |root: &std::path::Path,
                             emit: &mut dyn FnMut(library::Update) -> bool| {
@@ -1690,6 +1060,7 @@ mod async_library_tests {
                 data: None,
                 roms: None,
                 built: false,
+                wasm_built: false,
                 notice: None,
                 icon: None,
                 errors: Vec::new(),

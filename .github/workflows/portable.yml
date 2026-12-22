@@ -10,42 +10,7 @@ concurrency:
   group: gamepkg-portable-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  compiler-fixture:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Install isolated compiler prerequisites
-        run: bash tools/ci_ubuntu_apt.sh update && bash tools/ci_ubuntu_apt.sh install -y bubblewrap clang-18 lld-18 wasi-libc libclang-rt-18-dev-wasm32 && rustup target add wasm32-unknown-unknown
-      - name: Build compiler host
-        run: cargo build --locked --release --bin gamepkg
-      - name: Report versioned Wasm linker selection
-        run: |
-          /usr/bin/clang-18 --version
-          /usr/bin/wasm-ld-18 --version
-          if test -x /usr/bin/wasm-ld; then /usr/bin/wasm-ld --version; fi
-      - name: Install pinned shader compiler
-        run: python3 tools/install_slang.py /tmp/gamepkg-slang
-      - name: Stage isolated toolchain
-        run: |
-          sudo cp -a "$(rustc --print sysroot)" /tmp/gamepkg-ci-toolchain
-          sudo env PATH="$PATH" RUSTUP_HOME=/tmp/gamepkg-ci-rustup rustup toolchain link gamepkg-ci /tmp/gamepkg-ci-toolchain
-          sudo env PATH="$PATH" RUSTUP_HOME=/tmp/gamepkg-ci-rustup rustup default gamepkg-ci
-      - name: Prepare signed isolated compiler exchange
-        run: sudo env PATH="$PATH" RUSTUP_HOME=/tmp/gamepkg-ci-rustup CARGO_HOME="$HOME/.cargo" GAMEPKG_SLANG_ROOT=/tmp/gamepkg-slang python3 tests/compiler_exchange.py prepare /tmp/gamepkg-native-exchange
-      - name: Include the matching Linux compiler host
-        run: sudo cp target/release/gamepkg /tmp/gamepkg-native-exchange/gamepkg-linux
-      - name: Make verified fixture readable for artifact upload
-        run: sudo chmod -R a+rX /tmp/gamepkg-native-exchange
-      - uses: actions/upload-artifact@v4
-        with:
-          name: isolated-compiler-exchange
-          path: /tmp/gamepkg-native-exchange
-          retention-days: 1
-          if-no-files-found: error
   native:
-    needs: compiler-fixture
     strategy:
       fail-fast: false
       matrix:
@@ -72,12 +37,6 @@ jobs:
           python tests/app_identity.py
           python tools/check_bundled_audio.py target/release
           python tests/windows_crt.py
-      - uses: actions/download-artifact@v4
-        with:
-          name: isolated-compiler-exchange
-          path: native-exchange-fixture
-      - name: Play validated isolated compiler outputs on the native host
-        run: python tests/compiler_exchange.py consume native-exchange-fixture
       - name: Exercise verification, runtime, and portable host behavior
         run: cargo test --locked --all-features
       - name: Check portable implementation warnings
@@ -85,39 +44,9 @@ jobs:
       - name: Verify the supported Windows native package boundary before WSL setup
         if: runner.os == 'Windows'
         run: cargo test --locked --all-features --test platform_build_boundary
-      - name: Install verified optional WSL test runtime and Ubuntu image
+      - name: Verify signed native service boundary on Windows
         if: runner.os == 'Windows'
-        run: |
-          ./tests/install_wsl_ci.ps1
-          ./tools/install_wsl_ci.ps1
-      - name: Prepare disposable WSL 2 distribution
-        if: runner.os == 'Windows'
-        uses: Vampire/setup-wsl@d1da7f2c0322a5ee4f24975344f67fc0f5baf364 # v7.0.0
-        with:
-          distribution: Ubuntu-24.04
-          wsl-version: '2'
-          additional-packages: bubblewrap curl ca-certificates python3
-          wsl-conf: |
-            [user]
-            default=root
-            [interop]
-            enabled=false
-            appendWindowsPath=false
-      - name: Configure matching isolated Linux compiler
-        if: runner.os == 'Windows'
-        shell: wsl-bash_Ubuntu-24.04 {0}
-        run: bash tools/setup_wsl_ci.sh
-      - name: Verify actual Windows WSL builds, playback and repair
-        if: runner.os == 'Windows'
-        run: python tests/windows_wsl.py --distribution Ubuntu-24.04 --compiler /opt/gamepkg/bin/gamepkg --gui
-      - name: Preserve native Windows rendering evidence
-        if: always() && runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-native-gameplay-evidence
-          path: target/windows-gui-proof
-          retention-days: 7
-          if-no-files-found: ignore
+        run: cargo test --locked --all-features --test build_enforcement --test service_preparation
       - name: Package Windows host distribution
         if: runner.os == 'Windows'
         run: |

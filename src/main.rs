@@ -117,7 +117,7 @@ enum Command {
         #[command(flatten)]
         split: gamepkg::launch_options::SplitArgs,
         /// Explicit runtime choice; otherwise use the installed native build.
-        #[arg(long,value_parser=["native"])]
+        #[arg(long,value_parser=["native","wasm32"])]
         target: Option<String>,
         /// Remember an original installation folder for this signed game.
         #[arg(long)]
@@ -137,7 +137,7 @@ enum Command {
     /// Compile an installed game for this computer (other targets are explicit).
     Build {
         id: String,
-        #[arg(long, value_parser = ["native"], default_value="native")]
+        #[arg(long, value_parser = ["native","wasm32"], default_value="native")]
         target: String,
         /// Rebuild the port and shared runtime with full optimization and port fat LTO.
         #[arg(long, conflicts_with = "output")]
@@ -397,18 +397,25 @@ fn main() -> Result<()> {
                 gamepkg::game_data::remember_for_game(&root, &id, &path)?;
             }
             let root = gamepkg::registry::default_root()?;
-            anyhow::ensure!(
-                target.as_deref().is_none_or(|value| value == "native"),
-                "Only native ports are supported"
-            );
-            gamepkg::native::play_services(
-                &root,
-                &id,
-                &rom,
-                &gamepkg::settings::load()?,
-                launch,
-                split,
-            )?;
+            if target.as_deref() == Some("wasm32") {
+                gamepkg::port_host::wasm::play(
+                    &root,
+                    &id,
+                    &rom,
+                    &gamepkg::settings::load()?,
+                    launch,
+                    split,
+                )?;
+            } else {
+                gamepkg::native::play_services(
+                    &root,
+                    &id,
+                    &rom,
+                    &gamepkg::settings::load()?,
+                    launch,
+                    split,
+                )?;
+            }
         }
 
         Command::ImportList { source } => {
@@ -432,6 +439,7 @@ fn main() -> Result<()> {
             optimized,
         } => {
             if let (Some(output), Some(key)) = (output, key) {
+                anyhow::ensure!(target == "native", "package source using the native target, then build its signed wasm32 target after installation");
                 gamepkg::build::package_target(
                     std::path::Path::new(&id),
                     &output,
@@ -450,7 +458,11 @@ fn main() -> Result<()> {
                         gamepkg::native::compile(&gamepkg::registry::default_root()?, &id)?;
                     }
                 } else {
-                    gamepkg::build::compile(&gamepkg::registry::default_root()?, &id)?;
+                    gamepkg::port_host::wasm::build(
+                        &gamepkg::registry::default_root()?,
+                        &id,
+                        optimized,
+                    )?;
                 }
                 println!("Built {id}");
             }
@@ -645,7 +657,7 @@ mod cli_tests {
     use super::*;
 
     #[test]
-    fn optimized_build_is_native_only() {
+    fn explicit_service_targets_do_not_restore_legacy_tick() {
         let parsed =
             Cli::try_parse_from(["gamepkg", "build", "com.example.port", "--optimized"]).unwrap();
         assert!(matches!(
@@ -655,6 +667,19 @@ mod cli_tests {
                 ..
             }
         ));
+        assert!(Cli::try_parse_from([
+            "gamepkg",
+            "build",
+            "com.example.port",
+            "--target",
+            "wasm32",
+            "--optimized"
+        ])
+        .is_ok());
+        assert!(
+            Cli::try_parse_from(["gamepkg", "run", "com.example.port", "--target", "wasm32"])
+                .is_ok()
+        );
         assert!(
             Cli::try_parse_from(["gamepkg", "build", "com.example.port", "--target", "wasm"])
                 .is_err()

@@ -42,7 +42,7 @@ impl Backend for Output {
 fn compatibility_layer_dispatches_inside_the_game_process() {
     let _exclusive = local_client::TEST_BINDING_LOCK.lock().unwrap();
     let mut permissions =
-        gamepkg::manifest::Manifest::parse(include_bytes!("../examples/minimal/manifest.toml"))
+        gamepkg::manifest::Manifest::parse(include_bytes!("fixtures/legacy-minimal/manifest.toml"))
             .unwrap()
             .permissions;
     permissions.audio = true;
@@ -286,7 +286,7 @@ fn main() {{
         String::from_utf8_lossy(&rust.stderr)
     );
     let mut p = toml::from_str::<gamepkg::manifest::Manifest>(include_str!(
-        "../examples/minimal/manifest.toml"
+        "fixtures/legacy-minimal/manifest.toml"
     ))
     .unwrap()
     .permissions;

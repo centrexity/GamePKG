@@ -3,6 +3,7 @@ pub mod archive;
 pub mod audio_decode;
 #[doc(hidden)]
 pub mod audio_effects;
+#[cfg(test)]
 mod audio_frame;
 #[doc(hidden)]
 pub mod audio_mix_stream;
@@ -40,7 +41,6 @@ pub mod build;
 pub mod build_policy;
 pub mod catalog;
 pub mod registration;
-pub mod runtime;
 pub mod server_selections;
 pub mod settings;
 pub mod support;
@@ -93,7 +93,7 @@ mod files;
 
 pub mod build_worker;
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 mod windows_build;
 
 pub mod web_export;
@@ -125,4 +125,5 @@ pub mod user_files;
 
 pub mod window_control;
 
+#[cfg(test)]
 mod frame_clock;

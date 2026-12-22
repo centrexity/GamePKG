@@ -290,7 +290,10 @@ impl RasterState {
 pub(crate) mod tests {
     use super::*;
     pub(crate) fn fixture() -> Manifest {
-        let mut m = Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap();
+        let mut m = Manifest::parse(include_bytes!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         m.native_services = true;
         m.limits.hard_memory_bytes = 512 * 1024 * 1024;
         let vertex = Shader {
@@ -413,7 +416,8 @@ pub(crate) mod tests {
     #[test]
     fn native_pipeline_rejects_invalid_or_undeclared_inputs() {
         let m = fixture();
-        let mutations: Vec<Box<dyn Fn(&mut Graphics)>> = vec![
+        type GraphicsMutation = Box<dyn Fn(&mut Graphics)>;
+        let mutations: Vec<GraphicsMutation> = vec![
             Box::new(|g| g.samples = 3),
             Box::new(|g| g.pipelines.clear()),
             Box::new(|g| g.pipelines = vec![g.pipelines[0].clone(); 257]),

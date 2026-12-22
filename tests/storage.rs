@@ -4,7 +4,7 @@ use std::fs;
 fn storage_counts_game_data_and_deduplicates_shared_references() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let mut m = Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap();
+    let mut m = Manifest::parse(include_bytes!("fixtures/legacy-minimal/manifest.toml")).unwrap();
     m.creator_key = hex::encode([4u8; 32]);
     fs::write(root.join(format!("{}.gamepkg", m.id)), b"package").unwrap();
     let hash = gamepkg::verify::digest(b"package");
@@ -102,7 +102,7 @@ fn reviewed_native_storage_counts_the_signed_build_without_charging_shared_cache
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let mut manifest =
-        Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap();
+        Manifest::parse(include_bytes!("fixtures/legacy-minimal/manifest.toml")).unwrap();
     manifest.creator_key = hex::encode([4u8; 32]);
     fs::write(root.join(format!("{}.gamepkg", manifest.id)), b"package").unwrap();
     let build = root
@@ -132,7 +132,8 @@ fn reviewed_native_storage_counts_the_signed_build_without_charging_shared_cache
         expected
     );
 
-    let mut other = Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap();
+    let mut other =
+        Manifest::parse(include_bytes!("fixtures/legacy-minimal/manifest.toml")).unwrap();
     other.creator_key = hex::encode([5u8; 32]);
     fs::write(root.join(format!("{}.gamepkg", other.id)), b"other package").unwrap();
     assert_eq!(storage::usage(root, &other).unwrap().built_bytes, 0);
@@ -157,7 +158,7 @@ fn sparse_native_disks_preserve_large_file_sizes_without_charging_empty_regions(
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let mut manifest =
-        Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap();
+        Manifest::parse(include_bytes!("fixtures/legacy-minimal/manifest.toml")).unwrap();
     manifest.creator_key = hex::encode([6u8; 32]);
     let package = root.join(format!("{}.gamepkg", manifest.id));
     fs::write(&package, b"package").unwrap();

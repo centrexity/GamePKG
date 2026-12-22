@@ -6,6 +6,7 @@ pub(super) fn rgba(r: u8, g: u8, b: u8, a: u8) -> egui::Color32 {
     let premultiply = |value: u8| ((u16::from(value) * u16::from(a) + 127) / 255) as u8;
     egui::Color32::from_rgba_premultiplied(premultiply(r), premultiply(g), premultiply(b), a)
 }
+#[cfg(test)]
 pub(super) fn packed(value: u32) -> egui::Color32 {
     rgba(
         (value >> 24) as u8,
@@ -14,6 +15,7 @@ pub(super) fn packed(value: u32) -> egui::Color32 {
         value as u8,
     )
 }
+#[cfg(test)]
 pub(super) fn image(image: &crate::drawing::image::Image) -> egui::ColorImage {
     egui::ColorImage {
         size: image.size(),

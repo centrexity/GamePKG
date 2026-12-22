@@ -209,8 +209,10 @@ mod tests {
 
     #[test]
     fn private_picker_rechecks_policy_and_transfers_only_selected_file_contents() {
-        let mut manifest =
-            Manifest::parse(include_bytes!("../../examples/minimal/manifest.toml")).unwrap();
+        let mut manifest = Manifest::parse(include_bytes!(
+            "../../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         manifest.permissions.files = vec![crate::manifest::UserFile {
             id: "patterns".into(),
             title: "Level pattern text".into(),

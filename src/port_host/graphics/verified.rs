@@ -1,5 +1,8 @@
 //! Signed shader preparation and the private native pipeline payload.
-use super::{Pipeline, PipelinePayload, RasterState, UniformPolicy};
+use super::{
+    textured_v1_recipe, textured_v2_recipe, Pipeline, PipelinePayload, RasterState, UniformPolicy,
+};
+use crate::manifest::NativeGraphics;
 use crate::{archive::Package, manifest::Shader, port_host::admission::CheckedSources};
 use anyhow::{ensure, Context, Result};
 use eframe::wgpu;
@@ -139,4 +142,78 @@ impl VerifiedPipelines {
             preparation: vec![self.preparation],
         })
     }
+}
+
+pub(crate) fn prepare_for_manifest(
+    root: &Path,
+    sources: &CheckedSources,
+    package: &crate::archive::Package,
+    settings: &crate::settings::Settings,
+) -> Result<Option<VerifiedPipelines>> {
+    let manifest = sources.manifest();
+    use eframe::wgpu;
+    let stage = |stage| {
+        manifest
+            .shaders
+            .iter()
+            .find(|shader| shader.stage == stage)
+            .cloned()
+            .context("missing native Slang stage")
+    };
+    if let Some(graphics) = manifest
+        .native_runtime
+        .as_ref()
+        .and_then(|c| c.graphics.as_ref())
+    {
+        graphics.validate(&manifest.shaders)?;
+        let recipes = graphics
+            .pipelines
+            .iter()
+            .map(|p| PipelineRecipe {
+                vertex: p.vertex.clone(),
+                fragment: p.fragment.clone(),
+                source_hashes: None,
+                stride: p.stride,
+                attributes: p.attributes.clone(),
+                uniform_bytes: p.uniform_bytes,
+                textures: p.textures.clone(),
+                blend: p.blend,
+                cull: p.cull,
+                depth_write: p.depth_write,
+                depth_compare: p.depth_compare,
+                raster: p.raster.clone(),
+                uniform_policy: p.uniform_policy.clone(),
+            })
+            .collect();
+        return VerifiedPipelines::prepare(
+            root,
+            sources,
+            package,
+            settings,
+            recipes,
+            graphics.samples,
+        )
+        .map(Some);
+    }
+    let recipe = match manifest.native_graphics {
+        Some(NativeGraphics::VertexColorV1) => PipelineRecipe {
+            vertex: stage("vertex")?,
+            fragment: stage("fragment")?,
+            source_hashes: None,
+            stride: 32,
+            attributes: wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4].to_vec(),
+            uniform_bytes: 64,
+            textures: Vec::new(),
+            blend: None,
+            cull: None,
+            depth_write: true,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            raster: Default::default(),
+            uniform_policy: Default::default(),
+        },
+        Some(NativeGraphics::TexturedV1) => textured_v1_recipe(),
+        Some(NativeGraphics::TexturedV2) => textured_v2_recipe(),
+        None => return Ok(None),
+    };
+    VerifiedPipelines::prepare(root, sources, package, settings, vec![recipe], 1).map(Some)
 }

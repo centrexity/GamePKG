@@ -93,7 +93,7 @@ stage = "fragment"
 """
         shutil.copyfile(FIXTURES / "service_textured_v2.rs", root / "source/src/lib.rs")
     (root / "manifest.toml").write_text(
-        f'native_services = true\ntitle = "GamePKG native {mode} fixture"\n' + profile + manifest,
+        f'title = "GamePKG native {mode} fixture"\n' + profile + manifest,
         encoding="utf-8",
     )
 

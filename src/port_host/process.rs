@@ -573,7 +573,7 @@ mod tests {
         let manifest = crate::manifest::Manifest::parse(
             format!(
                 "native_services = true\nnative_service_entry = \"game_tick\"\n{}",
-                include_str!("../../examples/minimal/manifest.toml")
+                include_str!("../../tests/fixtures/legacy-minimal/manifest.toml")
             )
             .as_bytes(),
         )

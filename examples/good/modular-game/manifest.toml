@@ -1,12 +1,12 @@
 format_version = 1
+native_services = true
 id = "com.gamepkg.modular"
 version = "0.1.0"
 lockfile_sha256 = "a4c59742e6e2ef1915e0a7190086cee3345600cb875e33c131635926797eccf8"
 shader_profile = "slang"
 
 [limits]
-recommended_memory_bytes = 8388608
-hard_memory_bytes = 16777216
+hard_memory_bytes = 536870912
 
 [permissions]
 input = true

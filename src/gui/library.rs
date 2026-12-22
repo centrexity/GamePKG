@@ -15,6 +15,7 @@ pub(super) struct Game {
     pub data: Option<String>,
     pub roms: Option<Vec<String>>,
     pub built: bool,
+    pub wasm_built: bool,
     pub notice: Option<String>,
     pub icon: Option<eframe::egui::ColorImage>,
     pub errors: Vec<String>,
@@ -101,6 +102,9 @@ fn details(root: &Path, manifest: Manifest, identity: Option<VerifiedIdentity>) 
     let built = identity.as_ref().is_some_and(|identity| {
         crate::native::is_built_verified(root, m, identity).unwrap_or(false)
     });
+    let wasm_built = identity
+        .as_ref()
+        .is_some_and(|identity| crate::port_host::wasm::is_built_verified(root, m, identity));
     let mut notice = None;
     let icon = (|| -> anyhow::Result<_> {
         let mut pkg = crate::archive::Package::open(&root.join(format!("{}.gamepkg", m.id)))?;
@@ -135,6 +139,7 @@ fn details(root: &Path, manifest: Manifest, identity: Option<VerifiedIdentity>) 
         data,
         roms,
         built,
+        wasm_built,
         notice,
         icon,
         errors,

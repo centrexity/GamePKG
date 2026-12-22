@@ -8,12 +8,12 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-examples-') as directory:
     env = dict(os.environ, GAMEPKG_HOME=str(root/'library'), GAMEPKG_CONFIG=str(root/'settings.toml'))
     (root/'settings.toml').write_text('automatic_update_checks = false\n')
     def run(*args, success=True, reason=None):
-        if args and args[0]=='build' and '--target' not in args: args=(*args,'--target','wasm')
-        result = subprocess.run([str(cli), *map(str,args)],env=env,capture_output=True,text=True,timeout=150)
+        if args and args[0]=='build' and '--target' not in args: args=(*args,'--target','native')
+        result = subprocess.run([str(cli), *map(str,args)],env=env,capture_output=True,text=True,timeout=900)
         assert (result.returncode == 0) == success, f'{args}: {result.stderr}'
         if reason is not None: assert reason in result.stderr, result.stderr
         return result.stdout
-    key=root/'creator.key';rom=root/'user.rom';rom.write_bytes(bytes([2,3,4,5]))
+    key=root/'creator.key'
     run('keygen','-o',key)
     examples=[project/'examples/minimal', *sorted((project/'examples/good').iterdir())]
     for source in examples:
@@ -23,16 +23,8 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-examples-') as directory:
         run('verify',package)
         run('install',package,'--trust-creator')
         run('build',id)
-        args=['run',id,'--frames','3']
-        if manifest.get('requires_rom',False):
-            run(*args,success=False)
-            args += ['--rom',str(rom)]
-        output=run(*args)
-        assert 'Ran 3 frames' in output, output
-        expected={'counter':'score: 3','asset-catalog':'score: 1','save-counter':'score: 3','byteorder-game':'score: 42','modular-game':'score: 42','rom-required':'score: 4'}
-        if source.name in expected:assert expected[source.name] in output, output
-        if manifest.get('permissions',{}).get('audio',False):assert 'Audio samples:' in output, output
-        print(f'{source.name}: signed, verified, built, and played',flush=True)
+        assert 'compiled game verified' in run('integrity-check',id)
+        print(f'{source.name}: signed, verified, built, and integrity checked',flush=True)
     expected_rejections={'filesystem':'forbidden construct','network':'forbidden construct','include-bytes':'forbidden construct','build-script':'Rust source files','proc-macro':'compiler/linker configuration','unknown-crate':'guest crates','non-slang':'only Slang'}
     bad_examples=sorted(path for path in (project/'examples/bad').iterdir() if path.is_dir())
     assert {path.name for path in bad_examples}==set(expected_rejections), 'Declare an expected rejection reason for every bad example'

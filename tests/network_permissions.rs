@@ -2,7 +2,7 @@ use gamepkg::manifest::Manifest;
 
 #[test]
 fn network_boolean_and_legacy_modes_round_trip_as_a_boolean_without_endpoint_grants() {
-    let original = include_str!("../examples/minimal/manifest.toml");
+    let original = include_str!("fixtures/legacy-minimal/manifest.toml");
     for (value, enabled) in [
         ("false", false),
         ("true", true),
@@ -31,7 +31,7 @@ fn network_boolean_and_legacy_modes_round_trip_as_a_boolean_without_endpoint_gra
 
 #[test]
 fn ambiguous_network_values_are_rejected() {
-    let original = include_str!("../examples/minimal/manifest.toml");
+    let original = include_str!("fixtures/legacy-minimal/manifest.toml");
     for value in ["1", "0", "\"true\"", "\"enabled\"", "[]", "{}"] {
         assert!(
             Manifest::parse(

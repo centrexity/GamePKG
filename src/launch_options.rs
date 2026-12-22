@@ -169,8 +169,10 @@ impl LaunchOptions {
 mod tests {
     use super::*;
     fn game() -> Manifest {
-        let mut manifest =
-            Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap();
+        let mut manifest = Manifest::parse(include_bytes!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap();
         manifest.launch_options = Some(LaunchOptions::default());
         manifest
     }

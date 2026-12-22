@@ -205,9 +205,7 @@ pub(super) fn dispatch<B: Backend>(
             r.end()?;
             // Backend sees only a completely validated immutable frame.
             host.backend.present(Frame { clear, draws })?;
-            if op == 70 {
-                host.finish_tick()?;
-            }
+            host.finish_tick()?;
             Ok(Vec::new())
         }
         71 => {
@@ -638,7 +636,11 @@ pub(super) fn dispatch<B: Backend>(
             if host.window.closed {
                 return Err(Error::Denied);
             }
-            host.backend.graphics(op, bytes, cap)
+            let reply = host.backend.graphics(op, bytes, cap)?;
+            if matches!(op, 105 | 109) {
+                host.finish_tick()?;
+            }
+            Ok(reply)
         }
         185..=190 => match op {
             OP_CALLBACK_REGISTER => {

@@ -78,7 +78,8 @@ impl Drop for HistoryLock {
         let _ = self.0.unlock();
     }
 }
-pub(crate) struct Session {
+/// Host-only history writer; never exposed through the guest SDK.
+pub struct Session {
     path: PathBuf,
     last: Option<Instant>,
     pending_ms: u64,

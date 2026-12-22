@@ -11,7 +11,7 @@ graphics, controller, audio or network access. They call GamePKG-owned services,
 and the host enforces the permissions and resource limits in the signed manifest.
 
 This repository contains the generic host: CLI, desktop library, isolated build
-policies, native runtime and historical Wasm infrastructure, shared host services and the public source
+policies, native runtime, experimental service-based WebAssembly, shared host services and the public source
 format. Ports live in the separate GamePKG Ports project and own game-specific
 engines, source trees and media handling.
 
@@ -58,14 +58,16 @@ gamepkg run com.example.game
 The desktop GUI (`gamepkg-gui`) performs the same signed operations and adds
 library browsing, previews, settings, save inspection and build controls.
 
+Opted-in game_main packages can also build and play with `--target wasm32`
+on Linux desktop using the same host service ABI. See
+[WebAssembly services](docs/WASM_SERVICES.md) for the current experimental
+scope and requirements. The retired Tick runtime stays disabled.
+
 ## What a package can access
 
 A signed manifest declares permissions, memory/storage limits, required input,
 save and audio behavior, optional game-data folders, and build policy. The host
-grants only those capabilities. Guests use the WIT surface for drawing, audio,
-input, assets, saves and allowed network operations. Native ports use the same
-host services through the native session protocol; engines never receive raw
-platform handles.
+grants only those capabilities. Native and opted-in WebAssembly games use the shared service ABI for drawing, audio, input, assets, saves and other admitted operations; engines never receive raw platform handles.
 
 No game source may add Cargo dependencies, spawn host processes, open files or
 sockets directly. Compat crates are GamePKG-owned path aliases with explicit

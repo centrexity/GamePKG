@@ -16,7 +16,7 @@ fn fixture(root: &Path) {
     }
     copy(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("examples/minimal")
+            .join("tests/fixtures/legacy-minimal")
             .as_path(),
         root,
     );

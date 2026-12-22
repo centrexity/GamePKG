@@ -13,9 +13,6 @@ pub(super) struct Capture {
     confined: bool,
 }
 impl Capture {
-    pub fn confine(&mut self, confined: bool) {
-        self.confined = confined;
-    }
     pub fn translate(
         &mut self,
         events: &[Native],

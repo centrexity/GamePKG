@@ -38,7 +38,7 @@ fn unavailable_native_and_shader_compilers_reject_before_creating_output() {
     let root = tempfile::tempdir().unwrap();
     let package_path = root.path().join("example.gamepkg");
     gamepkg::pack::pack(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal"),
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal"),
         &package_path,
         &[7; 32],
     )
@@ -71,7 +71,7 @@ fn unavailable_native_and_shader_compilers_reject_before_creating_output() {
 #[test]
 fn unsupported_reviewed_engine_rejects_before_building_or_preparing_tools() {
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let manifest = format!(
         "builtin_engine=\"port-owned-engine\"\n{}",
         String::from_utf8(files["manifest.toml"].clone()).unwrap()
@@ -90,7 +90,7 @@ fn unsupported_reviewed_engine_rejects_before_building_or_preparing_tools() {
 
 #[test]
 fn desktop_native_build_and_play_require_native_services() {
-    let old = include_str!("../examples/minimal/manifest.toml");
+    let old = include_str!("fixtures/legacy-minimal/manifest.toml");
     let ordinary = gamepkg::manifest::Manifest::parse(old.as_bytes()).unwrap();
     assert!(!gamepkg::native::build_supported(&ordinary));
     assert!(!gamepkg::native::play_supported(&ordinary));
@@ -176,7 +176,8 @@ fn obsolete_native_cache_cannot_enable_an_unmigrated_package() {
     let root = tempfile::tempdir().unwrap();
     let library = root.path().join("library");
     let archive = root.path().join("ordinary.gamepkg");
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/minimal");
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-minimal");
     gamepkg::pack::pack(&source, &archive, &[15; 32]).unwrap();
     let manifest = gamepkg::registry::install(&library, &archive, true).unwrap();
     let cache = gamepkg::native::cache_path(&library, &manifest.id).unwrap();
@@ -209,7 +210,7 @@ fn obsolete_native_cache_cannot_enable_an_unmigrated_package() {
 fn unmigrated_native_port_is_blocked_even_on_its_prepared_architecture() {
     let text = format!(
         "builtin_engine=\"port-owned-engine\"\n{}",
-        include_str!("../examples/minimal/manifest.toml")
+        include_str!("fixtures/legacy-minimal/manifest.toml")
     );
     let manifest = gamepkg::manifest::Manifest::parse(text.as_bytes()).unwrap();
     assert!(!gamepkg::native::build_supported(&manifest));

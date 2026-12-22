@@ -28,11 +28,6 @@ enum Resource {
     OpenGl(Arc<GlSlot>),
 }
 impl Cache {
-    pub fn clear(&mut self) {
-        self.slots.clear();
-        self.backend = None;
-        self.straight_backend = None;
-    }
     pub fn finish(&mut self, count: usize) {
         self.slots.truncate(count);
     }
@@ -552,6 +547,7 @@ impl Drop for Gl {
     }
 }
 
+#[cfg(test)]
 pub(super) fn solid_rectangle(bounds: [f32; 4], viewport: egui::Rect, ppp: f32) -> egui::Rect {
     let (coverage, _) = sampling_quad(bounds, viewport, ppp);
     let left = (viewport.left() * ppp).round();

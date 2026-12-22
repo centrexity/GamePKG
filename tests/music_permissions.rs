@@ -1,7 +1,7 @@
 use gamepkg::manifest::Manifest;
 #[test]
 fn music_and_effect_reservations_share_the_signed_hard_limit() {
-    let original = include_str!("../examples/minimal/manifest.toml");
+    let original = include_str!("fixtures/legacy-minimal/manifest.toml");
     let enabled = original.replace("audio = false", "audio = true");
     let valid = enabled.replace(
         "[limits]",

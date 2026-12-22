@@ -150,7 +150,7 @@ fn local_deadlines_execute_without_owner_dispatch_and_keep_every_object_audited(
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
     files.insert(
@@ -274,7 +274,7 @@ fn local_join_evidence_is_unforgeable_and_every_object_remains_audited() {
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
     files.insert(
@@ -528,7 +528,7 @@ fn reviewed_entry_metadata_cannot_inject_code_or_select_an_incompatible_layout()
 #[ignore = "executes actual confined game-object compilation and trusted linking"]
 fn separately_optimized_rust_objects_link_only_after_audit_and_bind_final_receipt() {
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     files.insert("source/src/lib.rs".into(),b"pub fn game_main(){let _=gamepkg::version();let mut samples=std::vec::Vec::new();samples.push(100i16);samples.push(200i16);let _=gamepkg::audio_stream_submit(1,&samples);}".to_vec());
     let package = helper::sign(&files, root.path());
     let sources =
@@ -643,7 +643,7 @@ fn owner_executes_audited_children_with_private_pipes_rom_and_atomic_saves() {
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.permissions.save = true;
     manifest.permissions.audio = true;
@@ -837,7 +837,7 @@ fn multiple_codegen_objects_are_all_audited_linked_and_bound_in_receipts() {
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.permissions.audio = true;
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
@@ -981,7 +981,7 @@ fn segmented_memory_bindings_cross_aliases_without_partial_denied_writes() {
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
     files.insert(
@@ -1097,7 +1097,7 @@ fn host_clock_samples_preserve_raw_units_and_anchored_utc_in_confined_games() {
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
     files.insert(
@@ -1229,7 +1229,7 @@ fn service_scratch_memory_is_private_bounded_and_atomic_without_larger_records()
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
     files.insert(
@@ -1343,7 +1343,7 @@ fn generated_simd_helpers_compile_into_every_native_target_without_a_service_cal
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
     files.insert(
@@ -1467,7 +1467,7 @@ fn local_semaphores_execute_without_owner_dispatch_and_keep_every_object_audited
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
     files.insert(
@@ -1619,7 +1619,7 @@ fn local_wait_sets_are_atomic_and_keep_every_object_audited() {
         }
     }
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
     files.insert(
@@ -1748,7 +1748,7 @@ fn local_wait_sets_are_atomic_and_keep_every_object_audited() {
 #[ignore = "requires the isolated Rust toolchain and bubblewrap"]
 fn local_service_runtime_imports_do_not_bypass_the_game_object_audit() {
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.native_services = true;
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;
@@ -1801,7 +1801,7 @@ fn local_service_runtime_imports_do_not_bypass_the_game_object_audit() {
 #[ignore = "requires reviewed Linux/Windows native cross-toolchains"]
 fn audited_game_math_links_after_compiler_support_libraries() {
     let root = tempfile::tempdir().unwrap();
-    let mut files = helper::fixture("examples/minimal");
+    let mut files = helper::fixture("tests/fixtures/legacy-minimal");
     let mut manifest = gamepkg::manifest::Manifest::parse(&files["manifest.toml"]).unwrap();
     manifest.native_services = true;
     manifest.limits.hard_memory_bytes = 384 * 1024 * 1024;

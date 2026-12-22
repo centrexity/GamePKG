@@ -8,13 +8,13 @@ Start with `examples/minimal` or `examples/good/input-game` in the source reposi
 
 ## Creator checklist
 
-1. Write `source/src/lib.rs` with `pub fn game_tick(input: u32, state: u64) -> u64` for the Wasm guest ABI. Native service games instead export `game_main` and own their loop (the native `game_tick` adapter is retired). Use direct function calls and checked source modules. The host adds the runtime bindings and export wrapper; do not add your own imports or export attributes.
-2. Set a unique game ID, semantic version, runtime profile, and source lockfile hash in `manifest.toml`. Declare only the permissions you need, recommended memory, and hard memory limits. Players choose execution deadlines in Settings. Use `network = false` for offline games or `network = true` to enable internet and local-network access. No endpoint allowlist is required.
+1. Write `source/src/lib.rs` with `pub fn game_main()`. The game owns its main loop, samples input through services, presents frames and exits when the host window closes. The old tick ABI is retired. Use direct function calls and checked source modules. The host adds the runtime bindings and export wrapper; do not add your own imports or export attributes.
+2. Set a unique game ID, semantic version, `native_services = true`, and source lockfile hash in `manifest.toml`. Declare only the permissions you need, recommended memory, and hard memory limits. Players choose execution deadlines in Settings. Use `network = false` for offline games or `network = true` to enable internet and local-network access. No endpoint allowlist is required.
 3. Put assets under `assets/`, Slang source under `shaders/`, and include a thumbnail, license and credits. Paths must be portable relative paths with forward slashes, no traversal, device names or symlinks.
 4. Declare no Cargo dependencies. Include a root-only `source/Cargo.lock` and put its SHA-256 in `lockfile_sha256`. Do not vendor dependency replacements into your package.
 5. If your game requires ROM files, declare each requirement in the manifest. Players select their own files; read only those ROMs through `gamepkg::rom_count`, `rom_size_at` and `rom_read_at`. Do not fetch ROMs or ask for access to their folders.
 6. Use `gamepkg` host functions for assets, saves, drawing, audio and achievements. Keep numbers portable: fixed-width serialized values and qualified conversions such as `u32::to_le_bytes(value)`. `usize` is for internal indexing, not stored data.
-7. Pack, verify, install, build and play locally before publishing. Test missing assets, absent ROMs, denied permissions, corrupt saves, resource limits and both new and held input. Test both `core-v1` and `component-v1` if you claim both profiles.
+7. Pack, verify, install, build and play locally before publishing. Test missing assets, absent ROMs, denied permissions, corrupt saves, resource limits and both new and held input. For optional service WebAssembly, declare `runtime_targets = ["native", "wasm32"]` and test both targets.
 8. Keep your private signing key outside the package and backed up. Publish your signed package at your chosen URL. An optional `update_url` points to the next signed package; updates retain your game ID and creator key and increase the version. Players need no private key or Python.
 
 ## No guest crates
@@ -58,7 +58,19 @@ version = "0.1.0"
 
 Keep the name and version identical in both Cargo files. Hash the exact lockfile bytes for the manifest's `lockfile_sha256`. Do not add dependencies or `extern crate` declarations. Call `gamepkg::` directly: it is a host-injected module, not a crate to install, download or list in Cargo.toml. Rust's built-in standard library remains subject to the source restrictions below; it does not grant filesystem or network access.
 
-## Scoped host functions
+## Game-owned loop
+
+The examples use the optional shared 2D helpers `frame_begin`, `frame_input`,
+`draw_clear`, `draw_rect`, `frame_present`, and `frame_wait`. These helpers
+do not dispatch game code: the guest retains its state and calls them explicitly.
+For new graphics, file, audio and device code, consult the
+[service ABI](PORT_SERVICES.md) and [service Wasm target](WASM_SERVICES.md).
+
+The older tick-era API references below are retained for migration reference,
+not as a supported executable runtime. In particular, old component builds,
+per-tick save rollback and browser exports must not be relied on by new games.
+
+## Scoped host functions (migration reference)
 
 Use `gamepkg::asset_read` for package-relative assets, `rom_count`, `rom_size_at` and `rom_read_at` for player-selected ROMs, and `save_size`, `save_read` and `save_write` for the game's save blob. They never open arbitrary host files.
 
@@ -452,7 +464,7 @@ gamepkg pack /path/to/game -o /path/to/output/game.gamepkg --key /path/to/privat
 gamepkg verify /path/to/output/game.gamepkg
 gamepkg install /path/to/output/game.gamepkg --trust-creator
 gamepkg build com.example.game
-gamepkg run com.example.game --frames 60
+gamepkg run com.example.game
 gamepkg-gui
 ```
 

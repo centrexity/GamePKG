@@ -5,7 +5,10 @@ fn signed_references_resolve_to_private_snapshots_and_install_requires_blobs() {
     let library = root.path().join("library");
     let package_path = root.path().join("store.gamepkg");
     gamepkg::pack::pack_shared(
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/minimal")),
+        std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/legacy-minimal"
+        )),
         &package_path,
         &[9; 32],
         &library,
@@ -39,7 +42,7 @@ fn signed_references_resolve_to_private_snapshots_and_install_requires_blobs() {
 fn reference_paths_hashes_and_sizes_are_validated() {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/examples/minimal/manifest.toml"
+        "/tests/fixtures/legacy-minimal/manifest.toml"
     ))
     .unwrap();
     for (path, hash, size) in [
@@ -57,7 +60,7 @@ fn reference_paths_hashes_and_sizes_are_validated() {
 fn a_shared_digest_cannot_claim_conflicting_sizes() {
     let text = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/examples/minimal/manifest.toml"
+        "/tests/fixtures/legacy-minimal/manifest.toml"
     ))
     .unwrap();
     let hash = "a".repeat(64);

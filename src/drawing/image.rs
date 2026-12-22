@@ -7,11 +7,13 @@ pub const MAX_PNG_BYTES: usize = 2 * 1024 * 1024;
 /// profile permits 128 MiB across 256 paths. Frames own separate Arc references and
 /// still charge every draw against their normal transfer/command budgets.
 #[derive(Default)]
+#[cfg(test)]
 pub(crate) struct Cache {
     entries: std::collections::VecDeque<(String, std::sync::Arc<Image>)>,
     bytes: usize,
     profile: Option<crate::manifest::RenderProfile>,
 }
+#[cfg(test)]
 impl Cache {
     pub(crate) fn for_profile(profile: Option<crate::manifest::RenderProfile>) -> Self {
         Self {
@@ -67,6 +69,7 @@ impl Image {
             pixels: pixels.to_vec(),
         })
     }
+    #[cfg(test)]
     pub(crate) fn png_byte_length(header: &[u8]) -> Option<usize> {
         if header.len() < 33
             || &header[..8] != b"\x89PNG\r\n\x1a\n"
@@ -318,6 +321,7 @@ mod cache_tests {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn asset(
     package: &mut crate::archive::Package,
     cache: &mut Cache,

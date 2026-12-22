@@ -1,74 +1,47 @@
-use gamepkg::{manifest::Manifest, runtime::Game};
-fn manifest() -> Manifest {
-    Manifest::parse(
-        &std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/examples/minimal/manifest.toml"
-        ))
-        .unwrap(),
-    )
-    .unwrap()
-}
+#[path = "support/audio_main.rs"]
+mod audio_main;
+use audio_main::run;
 #[test]
-fn audio_permission_and_trap_rollback_are_enforced() {
-    let wasm = wat::parse_str(
-        r#"(module
-        (import "gamepkg" "audio_submit" (func $audio (param i32 i32) (result i32)))
-        (memory (export "memory") 1)
-        (data (i32.const 0) "\00\40\00\c0")
-        (func (export "gamepkg_tick") (param i32 i64) (result i64)
-            i32.const 0 i32.const 2 call $audio drop
-            local.get 0 if unreachable end
-            i64.const 1))"#,
-    )
-    .unwrap();
-    let mut m = manifest();
-    let mut denied = Game::from_bytes(&wasm, &m).unwrap();
-    denied.step(0).unwrap();
-    assert!(denied.audio_frame().is_empty());
-    m.permissions.audio = true;
-    let mut game = Game::from_bytes(&wasm, &m).unwrap();
-    game.step(0).unwrap();
-    assert_eq!(game.audio_frame(), &[16384, -16384]);
-    game.step(0).unwrap();
-    assert_eq!(game.audio_frame().len(), 2);
-    assert!(game.step(1).is_err());
-    assert!(game.audio_frame().is_empty());
+fn audio_permission_and_explicit_service_submission_are_enforced() {
+    for allowed in [true, false] {
+        let body = format!("i32.const 30 i32.const 0 i32.const 8 i32.const 0 i32.const 0 call $call i32.const {} i32.ne if unreachable end", if allowed {0} else {-4});
+        let (result, captured) = run(&body, allowed);
+        result.unwrap();
+        let captured = captured.lock().unwrap();
+        if allowed {
+            assert_eq!(*captured, [(1, vec![16384, -16384])]);
+        } else {
+            assert!(captured.is_empty());
+        }
+    }
+    // A trap before submission must not produce audio. Already accepted audio
+    // is immediate on the service ABI, not a speculative tick transaction.
+    let (result, captured) = run("unreachable", true);
+    assert!(result.is_err());
+    assert!(captured.lock().unwrap().is_empty());
 }
 #[test]
 fn invalid_audio_memory_and_total_sample_budget_are_rejected() {
-    let wasm = wat::parse_str(
-        r#"(module
-        (import "gamepkg" "audio_submit" (func $audio (param i32 i32) (result i32)))
-        (memory (export "memory") 1)
-        (func (export "gamepkg_tick") (param i32 i64) (result i64)
-            i32.const -1 i32.const 1 call $audio i32.const -1 i32.ne if unreachable end
-            i32.const 65535 i32.const 2 call $audio i32.const -1 i32.ne if unreachable end
-            i32.const 0 i32.const 1601 call $audio i32.const -1 i32.ne if unreachable end
-            i32.const 0 i32.const 1600 call $audio i32.const 0 i32.ne if unreachable end
-            i32.const 0 i32.const 1 call $audio i32.const -1 i32.ne if unreachable end
-            i64.const 1))"#,
-    )
-    .unwrap();
-    let mut m = manifest();
-    m.permissions.audio = true;
-    let mut game = Game::from_bytes(&wasm, &m).unwrap();
-    game.step(0).unwrap();
-    assert_eq!(game.audio_frame().len(), 1600);
+    let (result, captured) = run(
+        r#"
+        i32.const 30 i32.const -1 i32.const 8 i32.const 0 i32.const 0 call $call i32.const -1 i32.ne if unreachable end
+        i32.const 30 i32.const 65535 i32.const 8 i32.const 0 i32.const 0 call $call i32.const -1 i32.ne if unreachable end
+        i32.const 30 i32.const 0 i32.const 3206 i32.const 0 i32.const 0 call $call i32.const -1 i32.ne if unreachable end
+        i32.const 30 i32.const 0 i32.const 3204 i32.const 0 i32.const 0 call $call i32.const 0 i32.ne if unreachable end
+    "#,
+        true,
+    );
+    result.unwrap();
+    let captured = captured.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].1.len(), 1600);
 }
 #[test]
 fn deadlines_interrupt_infinite_audio_calls() {
-    let wasm = wat::parse_str(
-        r#"(module
-        (import "gamepkg" "audio_submit" (func $audio (param i32 i32) (result i32)))
-        (memory (export "memory") 1)
-        (func (export "gamepkg_tick") (param i32 i64) (result i64)
-            (loop i32.const 0 i32.const 0 call $audio drop br 0) i64.const 0))"#,
-    )
-    .unwrap();
-    let mut m = manifest();
-    m.permissions.audio = true;
-    let mut game = Game::from_bytes(&wasm, &m).unwrap();
-    assert!(game.step(0).is_err());
-    assert!(game.audio_frame().is_empty());
+    let (result, captured) = run(
+        "(loop i32.const 30 i32.const 0 i32.const 4 i32.const 0 i32.const 0 call $call drop br 0)",
+        true,
+    );
+    assert!(result.is_err());
+    assert!(captured.lock().unwrap().is_empty());
 }

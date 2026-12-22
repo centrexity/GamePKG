@@ -33,6 +33,8 @@ pub struct Manifest {
     pub native_services: bool,
     #[serde(default, skip_serializing_if = "NativeServiceEntry::is_game_main")]
     pub native_service_entry: NativeServiceEntry,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtime_targets: Vec<RuntimeTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_runtime: Option<crate::native_config::NativeRuntime>,
     #[serde(default = "default_runtime_profile")]
@@ -134,6 +136,13 @@ pub enum NativeServiceEntry {
     #[default]
     GameMain,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeTarget {
+    Native,
+    Wasm32,
+}
+
 impl NativeServiceEntry {
     pub fn is_game_tick(&self) -> bool {
         matches!(self, Self::GameTick)
@@ -305,6 +314,12 @@ impl Manifest {
         self.native_services
     }
 
+    pub fn supports_wasm_services(&self) -> bool {
+        self.uses_service_runtime()
+            && self.native_service_entry.is_game_main()
+            && self.runtime_targets.contains(&RuntimeTarget::Wasm32)
+    }
+
     /// Number of ordered read-only directory grants requested by the native runtime.
     pub fn required_game_data_directory_count(&self) -> usize {
         if !self.uses_service_runtime() {
@@ -459,6 +474,17 @@ impl Manifest {
             anyhow::ensure!(
                 m.native_service_entry.is_game_main(),
                 "native_service_entry requires native_services"
+            );
+        }
+        if !m.runtime_targets.is_empty() {
+            anyhow::ensure!(
+                m.uses_service_runtime()
+                    && m.native_service_entry.is_game_main()
+                    && m.runtime_targets.contains(&RuntimeTarget::Native)
+                    && m.runtime_targets.len() <= 2
+                    && (m.runtime_targets.len() == 1
+                        || m.runtime_targets.contains(&RuntimeTarget::Wasm32)),
+                "runtime_targets requires game_main services, native, and optional wasm32 (no duplicates)"
             );
         }
         if let Some(config) = &m.native_runtime {
@@ -713,7 +739,7 @@ mod native_services_tests {
 
     #[test]
     fn entry_world_is_read_only_legacy_metadata() {
-        let current = include_str!("../examples/minimal/manifest.toml");
+        let current = include_str!("../tests/fixtures/legacy-minimal/manifest.toml");
         let old = format!("entry_world = \"game\"\n{current}");
         for text in [current, &old] {
             let parsed = Manifest::parse(text.as_bytes()).unwrap();
@@ -733,7 +759,7 @@ mod native_services_tests {
 
     #[test]
     fn native_service_entry_is_a_service_only_compatibility_choice() {
-        let base = include_str!("../examples/minimal/manifest.toml");
+        let base = include_str!("../tests/fixtures/legacy-minimal/manifest.toml");
         let tick = format!("native_services = true\nnative_service_entry = \"game_tick\"\n{base}");
         let manifest = Manifest::parse(tick.as_bytes()).unwrap();
         assert!(manifest.uses_service_runtime());
@@ -755,7 +781,7 @@ mod native_services_tests {
     fn native_service_rom_requirements_preserve_manifest_order() {
         use std::fmt::Write;
 
-        let base = include_str!("../examples/minimal/manifest.toml");
+        let base = include_str!("../tests/fixtures/legacy-minimal/manifest.toml");
         let mut native = format!("native_services = true\n{base}");
         for i in 0..8 {
             write!(native, "\n[[roms]]\nid = \"rom{i}\"\ntitle = \"ROM {i}\"\n").unwrap();
@@ -776,7 +802,7 @@ mod native_services_tests {
 
     #[test]
     fn hard_save_quota_requires_native_service_save_permission_and_a_bounded_value() {
-        let base = include_str!("../examples/minimal/manifest.toml")
+        let base = include_str!("../tests/fixtures/legacy-minimal/manifest.toml")
             .replace("save = false", "save = true");
         let native = format!("native_services = true\n{base}");
         assert_eq!(
@@ -826,7 +852,7 @@ mod native_services_tests {
 
     #[test]
     fn service_native_memory_ceilings_preserve_the_wasm_bound() {
-        let base = include_str!("../examples/minimal/manifest.toml");
+        let base = include_str!("../tests/fixtures/legacy-minimal/manifest.toml");
         let native = format!("native_services = true\n{base}");
         for bytes in [2u64 << 30, 4u64 << 30] {
             let manifest = native.replace("16777216", &bytes.to_string());
@@ -846,7 +872,7 @@ mod native_services_tests {
 
     #[test]
     fn indexed_native_profile_requires_exactly_two_slang_raster_stages() {
-        let original = include_str!("../examples/minimal/manifest.toml");
+        let original = include_str!("../tests/fixtures/legacy-minimal/manifest.toml");
         let base =
             format!("native_services = true\nnative_graphics = \"vertex-color-v1\"\n{original}");
         let shaders = r#"
@@ -882,7 +908,7 @@ stage = "fragment"
 
     #[test]
     fn textured_native_profile_requires_the_host_reviewed_stages() {
-        let original = include_str!("../examples/minimal/manifest.toml");
+        let original = include_str!("../tests/fixtures/legacy-minimal/manifest.toml");
         let base = format!("native_services = true\nnative_graphics = \"textured-v1\"\n{original}");
         let shaders = format!(
             r#"
@@ -932,7 +958,7 @@ stage = "fragment"
 
     #[test]
     fn textured_v2_native_profile_requires_the_host_reviewed_stages() {
-        let original = include_str!("../examples/minimal/manifest.toml");
+        let original = include_str!("../tests/fixtures/legacy-minimal/manifest.toml");
         let base = format!("native_services = true\nnative_graphics = \"textured-v2\"\n{original}");
         let shaders = format!(
             r#"
@@ -993,7 +1019,7 @@ mod serde_compat_tests {
 
     #[test]
     fn unknown_top_level_fields_are_ignored_but_nested_tables_stay_strict() {
-        let base = include_str!("../examples/minimal/manifest.toml");
+        let base = include_str!("../tests/fixtures/legacy-minimal/manifest.toml");
         let scalar = format!("future_top_level_field = \"ignored\"\n{base}");
         let table = format!("{base}\n[future_top_level]\nkey = \"ignored\"\n");
         for accepted in [scalar, table] {

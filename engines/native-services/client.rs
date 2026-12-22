@@ -242,6 +242,36 @@ pub fn version() -> std::result::Result<u32, i32> {
 // the SDK source identity pins the exact code in every native receipt.
 #[cfg(target_arch = "aarch64")]
 use core::arch::aarch64 as gamepkg_simd_arch;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+use core::arch::wasm32 as gamepkg_simd_arch;
+
+// The Wasm backend uses strict, portable 128-bit SIMD; eight-lane operations
+// split into two four-lane vectors. All reductions retain their fixed order.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+macro_rules! wasm_binary_impl {
+    ($name:ident, $ty:ty) => {
+        #[inline]
+        fn $name(
+            a: [$ty; 4],
+            b: [$ty; 4],
+            op: fn(gamepkg_simd_arch::v128, gamepkg_simd_arch::v128) -> gamepkg_simd_arch::v128,
+        ) -> [$ty; 4] {
+            let mut out = a;
+            // Exactly four 32-bit lanes. Both concrete types accept all bits.
+            unsafe {
+                let av = gamepkg_simd_arch::v128_load(a.as_ptr().cast());
+                let bv = gamepkg_simd_arch::v128_load(b.as_ptr().cast());
+                gamepkg_simd_arch::v128_store(out.as_mut_ptr().cast(), op(av, bv));
+            }
+            out
+        }
+    };
+}
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+wasm_binary_impl!(wasm_binary_u32, u32);
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+wasm_binary_impl!(wasm_binary_f32, f32);
+
 #[cfg(all(target_arch = "x86", target_feature = "sse2"))]
 use core::arch::x86 as gamepkg_simd_arch;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
@@ -425,7 +455,14 @@ unsafe fn simd_u32x4_add_impl(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
 )))]
 #[inline]
 fn simd_u32x4_add_impl(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
-    std::array::from_fn(|i| a[i].wrapping_add(b[i]))
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_binary_u32(a, b, |a, b| gamepkg_simd_arch::i32x4_add(a, b))
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        std::array::from_fn(|i| a[i].wrapping_add(b[i]))
+    }
 }
 
 #[cfg(all(
@@ -503,7 +540,14 @@ unsafe fn simd_f32x4_add_impl(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 )))]
 #[inline]
 fn simd_f32x4_add_impl(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    std::array::from_fn(|i| a[i] + b[i])
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_binary_f32(a, b, |a, b| gamepkg_simd_arch::f32x4_add(a, b))
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        std::array::from_fn(|i| a[i] + b[i])
+    }
 }
 
 #[cfg(all(
@@ -543,7 +587,14 @@ unsafe fn simd_f32x4_mul_impl(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 )))]
 #[inline]
 fn simd_f32x4_mul_impl(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    std::array::from_fn(|i| a[i] * b[i])
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        wasm_binary_f32(a, b, |a, b| gamepkg_simd_arch::f32x4_mul(a, b))
+    }
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        std::array::from_fn(|i| a[i] * b[i])
+    }
 }
 
 #[cfg(all(
@@ -619,7 +670,7 @@ fn split_f32x8(v: [f32; 8]) -> [[f32; 4]; 2] {
 // Binary helpers are generated from one reviewed template so every width and
 // backend keeps identical lane order and error behavior.
 macro_rules! gamepkg_simd_f32x4_binary {
-    ($name:ident, $impl:ident, $scalar:expr, $sse:ident, $neon:ident) => {
+    ($name:ident, $impl:ident, $scalar:expr, $sse:ident, $neon:ident, $wasm:ident) => {
         #[inline]
         pub fn $name(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
             #[cfg(any(
@@ -680,7 +731,14 @@ macro_rules! gamepkg_simd_f32x4_binary {
         )))]
         #[inline]
         fn $impl(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-            std::array::from_fn(|i| ($scalar)(a[i], b[i]))
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                wasm_binary_f32(a, b, |a, b| gamepkg_simd_arch::$wasm(a, b))
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            {
+                std::array::from_fn(|i| ($scalar)(a[i], b[i]))
+            }
         }
     };
 }
@@ -738,7 +796,7 @@ macro_rules! gamepkg_simd_f32x8_binary {
     };
 }
 macro_rules! gamepkg_simd_u32x4_binary {
-    ($name:ident, $impl:ident, $scalar:expr, $sse:ident, $neon:ident) => {
+    ($name:ident, $impl:ident, $scalar:expr, $sse:ident, $neon:ident, $wasm:ident) => {
         #[inline]
         pub fn $name(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
             #[cfg(any(
@@ -802,7 +860,14 @@ macro_rules! gamepkg_simd_u32x4_binary {
         )))]
         #[inline]
         fn $impl(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
-            std::array::from_fn(|i| ($scalar)(a[i], b[i]))
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                wasm_binary_u32(a, b, |a, b| gamepkg_simd_arch::$wasm(a, b))
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            {
+                std::array::from_fn(|i| ($scalar)(a[i], b[i]))
+            }
         }
     };
 }
@@ -865,14 +930,16 @@ gamepkg_simd_f32x4_binary!(
     simd_f32x4_sub_impl,
     |x: f32, y: f32| x - y,
     _mm_sub_ps,
-    vsubq_f32
+    vsubq_f32,
+    f32x4_sub
 );
 gamepkg_simd_f32x4_binary!(
     simd_f32x4_div,
     simd_f32x4_div_impl,
     |x: f32, y: f32| x / y,
     _mm_div_ps,
-    vdivq_f32
+    vdivq_f32,
+    f32x4_div
 );
 gamepkg_simd_f32x8_binary!(
     simd_f32x8_sub,
@@ -893,28 +960,32 @@ gamepkg_simd_u32x4_binary!(
     simd_u32x4_sub_impl,
     |x: u32, y: u32| x.wrapping_sub(y),
     _mm_sub_epi32,
-    vsubq_u32
+    vsubq_u32,
+    i32x4_sub
 );
 gamepkg_simd_u32x4_binary!(
     simd_u32x4_and,
     simd_u32x4_and_impl,
     |x: u32, y: u32| x & y,
     _mm_and_si128,
-    vandq_u32
+    vandq_u32,
+    v128_and
 );
 gamepkg_simd_u32x4_binary!(
     simd_u32x4_or,
     simd_u32x4_or_impl,
     |x: u32, y: u32| x | y,
     _mm_or_si128,
-    vorrq_u32
+    vorrq_u32,
+    v128_or
 );
 gamepkg_simd_u32x4_binary!(
     simd_u32x4_xor,
     simd_u32x4_xor_impl,
     |x: u32, y: u32| x ^ y,
     _mm_xor_si128,
-    veorq_u32
+    veorq_u32,
+    v128_xor
 );
 gamepkg_simd_u32x8_binary!(
     simd_u32x8_sub,

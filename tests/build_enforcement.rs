@@ -6,7 +6,7 @@ use gamepkg::{build_policy, port_host::audit};
 #[test]
 fn signatures_platform_or_profile_names_cannot_opt_out_of_exclusive_services() {
     let mut m =
-        gamepkg::manifest::Manifest::parse(include_bytes!("../examples/minimal/manifest.toml"))
+        gamepkg::manifest::Manifest::parse(include_bytes!("fixtures/legacy-minimal/manifest.toml"))
             .unwrap();
     assert!(build_policy::require(None).is_ok());
     for profile in [
@@ -88,7 +88,7 @@ fn game_definitions_cannot_launder_system_calls_or_replace_host_runtime_symbols(
 fn signed_legacy_package_and_valid_cached_executable_cannot_reach_build_play_or_export() {
     let temp = tempfile::tempdir().unwrap();
     let library = temp.path().join("library");
-    let mut legacy = helper::fixture("examples/minimal");
+    let mut legacy = helper::fixture("tests/fixtures/legacy-minimal");
     let manifest = format!(
         "builtin_engine=\"port-owned-engine\"\n{}",
         String::from_utf8(legacy["manifest.toml"].clone()).unwrap()
@@ -110,11 +110,8 @@ fn signed_legacy_package_and_valid_cached_executable_cannot_reach_build_play_or_
     );
     let error = gamepkg::build::compile(&library, &manifest.id).unwrap_err();
     assert!(error.to_string().contains("retired in 0.4.0"));
-    assert!(gamepkg::runtime::Game::load(&library, &manifest.id)
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("retired in 0.4.0"));
+    assert!(!gamepkg::native::play_supported(&manifest));
+    assert!(!gamepkg::port_host::wasm::supported(&manifest));
     assert!(
         gamepkg::web_export::export(&library, &manifest.id, &temp.path().join("web"))
             .unwrap_err()
@@ -252,12 +249,16 @@ fn audit_rejects_nonobjects_reserved_definitions_and_incomplete_tool_output() {
     symlink(&object, &alias).unwrap();
     assert!(audit::objects(nm, &[alias]).is_err());
     let fake = temp.path().join("fake-nm");
-    std::fs::write(&fake, "#!/bin/sh\nyes game_local | head -c 1100000\n").unwrap();
+    // Produce a fixed oversized result without a pipeline whose upstream
+    // process can race with SIGPIPE or emit unrelated diagnostics.
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nexec /usr/bin/head -c 1100000 /dev/zero\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(audit::objects(&fake, &[object])
-        .unwrap_err()
-        .to_string()
-        .contains("incomplete"));
+    let error = audit::objects(&fake, &[object]).unwrap_err();
+    assert!(error.to_string().contains("incomplete"), "{error:#}");
 }
 
 #[cfg(target_os = "linux")]

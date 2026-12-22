@@ -1,12 +1,12 @@
 format_version = 1
+native_services = true
 id = "com.gamepkg.wrappers"
 version = "0.1.0"
 lockfile_sha256 = "807d3058e6c2fbb789584cdcfd71e4e549ea45020aa5f7936ba66823c37abb56"
 shader_profile = "slang"
 
 [limits]
-recommended_memory_bytes = 8388608
-hard_memory_bytes = 16777216
+hard_memory_bytes = 536870912
 
 [permissions]
 input = true

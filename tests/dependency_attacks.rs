@@ -4,7 +4,7 @@ use gamepkg::{archive::Package, dependencies::validate};
 use std::process::Command;
 
 fn base() -> (toml::Value, Vec<u8>) {
-    let files = helper::fixture("examples/minimal");
+    let files = helper::fixture("tests/fixtures/legacy-minimal");
     (
         toml::from_str(std::str::from_utf8(&files["source/Cargo.toml"]).unwrap()).unwrap(),
         files["source/Cargo.lock"].clone(),
@@ -191,7 +191,7 @@ fn package_hooks_native_links_metadata_and_library_flags_cannot_hide_dependencie
 fn signed_dependencies_are_rejected_before_pack_verify_install_or_build() {
     for (name, cargo) in attacks() {
         let temp = tempfile::tempdir().unwrap();
-        let mut files = helper::fixture("examples/minimal");
+        let mut files = helper::fixture("tests/fixtures/legacy-minimal");
         files.insert(
             "source/Cargo.toml".into(),
             toml::to_string(&cargo).unwrap().into_bytes(),

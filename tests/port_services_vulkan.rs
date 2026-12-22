@@ -56,7 +56,7 @@ fn shared_desktop_presents_textures_and_verified_shaders_on_hardware_vulkan() {
     desktop.window(WindowCommand::CursorVisible(false)).unwrap();
     desktop.window(WindowCommand::CursorLocked(true)).unwrap();
     let permissions = toml::from_str::<gamepkg::manifest::Manifest>(include_str!(
-        "../examples/minimal/manifest.toml"
+        "fixtures/legacy-minimal/manifest.toml"
     ))
     .unwrap()
     .permissions;

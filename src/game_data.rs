@@ -521,7 +521,7 @@ max_bytes = 1024
 "#;
 
     fn parse_native_layout(layout: &str) -> anyhow::Result<super::Manifest> {
-        let base = include_str!("../examples/minimal/manifest.toml");
+        let base = include_str!("../tests/fixtures/legacy-minimal/manifest.toml");
         super::Manifest::parse(format!("native_services = true\n{base}\n{layout}").as_bytes())
     }
 

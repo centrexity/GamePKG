@@ -1,18 +1,7 @@
-use gamepkg::{
-    drawing::{Command, Frame, MAX_COMMANDS},
-    manifest::Manifest,
-    runtime::Game,
-};
-fn manifest() -> Manifest {
-    Manifest::parse(
-        &std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/examples/minimal/manifest.toml"
-        ))
-        .unwrap(),
-    )
-    .unwrap()
-}
+use gamepkg::drawing::{Command, Frame, MAX_COMMANDS};
+#[path = "support/drawing_main.rs"]
+mod drawing_main;
+use drawing_main::{image_draw, run, session, solid_frame};
 #[test]
 fn validates_coordinates_and_bounds_the_render_queue() {
     let mut frame = Frame::default();
@@ -30,71 +19,41 @@ fn validates_coordinates_and_bounds_the_render_queue() {
     assert!(frame.commands.is_empty());
 }
 #[test]
-fn guest_controls_frames_and_trapped_ticks_discard_draws() {
-    let wasm = wat::parse_str(
-        r#"(module
-        (import "gamepkg" "draw_clear" (func $clear (param i32) (result i32)))
-        (import "gamepkg" "draw_rect" (func $rect (param f32 f32 f32 f32 i32) (result i32)))
-        (func (export "gamepkg_tick") (param i32 i64) (result i64)
-          i32.const 0x102030ff call $clear drop
-          f32.const 10 f32.const 20 f32.const 30 f32.const 40 i32.const 0xabcdef12 call $rect drop
-          local.get 0 if unreachable end
-          i64.const 5))"#,
-    )
-    .unwrap();
-    let mut game = Game::from_bytes(&wasm, &manifest()).unwrap();
-    assert!(game.custom_renderer);
-    game.step(0).unwrap();
-    assert_eq!(game.frame().background, Some(0x102030ff));
-    assert_eq!(
-        game.frame().commands,
-        vec![Command::Rect {
-            x: 10.0,
-            y: 20.0,
-            width: 30.0,
-            height: 40.0,
-            rgba: 0xabcdef12
-        }]
-    );
-    game.step(0).unwrap();
-    assert_eq!(game.frame().commands.len(), 1);
-    assert!(game.step(1).is_err());
-    assert!(game.frame().commands.is_empty());
-    assert_eq!(game.frame().background, None);
-    assert_eq!(game.state, 5);
+fn game_main_controls_frames_and_traps_before_presentation_publish_nothing() {
+    let (mut host, frames) = session();
+    host.call(70, &solid_frame(1), 0).unwrap();
+    {
+        let frames = frames.lock().unwrap();
+        assert_eq!(frames[0].clear, 0x102030ff);
+        assert_eq!(frames[0].draws[0].solid, Some(0xabcdef12));
+        assert_eq!(frames[0].draws[0].rect, [10., 20., 30., 40.]);
+    }
+    let (host, frames) = session();
+    assert!(run("unreachable", host).is_err());
+    assert!(frames.lock().unwrap().is_empty());
 }
+
 #[test]
-fn deadlines_interrupt_infinite_draw_calls() {
-    let wasm = wat::parse_str(
-        r#"(module
-      (import "gamepkg" "draw_clear" (func $clear (param i32) (result i32)))
-      (func (export "gamepkg_tick") (param i32 i64) (result i64)
-        (loop i32.const 0 call $clear drop br 0) i64.const 0))"#,
+fn deadlines_interrupt_infinite_invalid_draw_calls() {
+    let (host, frames) = session();
+    assert!(run(
+        "(loop i32.const 70 i32.const 0 i32.const 4 i32.const 0 i32.const 0 call $call drop br 0)",
+        host
     )
-    .unwrap();
-    let m = manifest();
-    let mut game = Game::from_bytes(&wasm, &m).unwrap();
-    assert!(game.step(0).is_err());
-    assert!(game.frame().commands.is_empty());
+    .is_err());
+    assert!(frames.lock().unwrap().is_empty());
 }
 
 #[test]
 fn malicious_guest_cannot_exceed_host_draw_queue() {
-    let wasm=wat::parse_str(r#"(module
-        (import "gamepkg" "draw_circle" (func $circle (param f32 f32 f32 i32) (result i32)))
-        (func (export "gamepkg_tick") (param i32 i64) (result i64) (local $count i32)
-            (loop $again
-                f32.const 10 f32.const 20 f32.const 5 i32.const -1 call $circle
-                i32.const 0 i32.ne if unreachable end
-                local.get $count i32.const 1 i32.add local.tee $count i32.const 1024 i32.lt_u br_if $again)
-            f32.const 10 f32.const 20 f32.const 5 i32.const -1 call $circle
-            i32.const -1 i32.ne if unreachable end
-            f32.const nan f32.const 20 f32.const 5 i32.const -1 call $circle
-            i32.const -1 i32.ne if unreachable end
-            i64.const 1))"#).unwrap();
-    let mut game = Game::from_bytes(&wasm, &manifest()).unwrap();
-    assert_eq!(game.step(0).unwrap(), 1);
-    assert_eq!(game.frame().commands.len(), MAX_COMMANDS);
+    let (mut host, frames) = session();
+    assert!(host.call(70, &solid_frame(4097), 0).is_err());
+    let mut invalid = solid_frame(1);
+    invalid[16..20].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert!(host.call(70, &invalid, 0).is_err());
+    assert!(frames.lock().unwrap().is_empty());
+    host.call(70, &solid_frame(4096), 0).unwrap();
+    assert_eq!(frames.lock().unwrap()[0].draws.len(), 4096);
 }
 
 #[test]
@@ -113,16 +72,20 @@ fn shader_indices_and_command_budget_are_checked() {
 }
 #[test]
 fn raw_guest_cannot_draw_unprepared_shader() {
-    let wasm = wat::parse_str(
-        r#"(module
-      (import "gamepkg" "draw_shader" (func $shader (param i32) (result i32)))
-      (func (export "gamepkg_tick") (param i32 i64) (result i64)
-        i32.const 0 call $shader i64.extend_i32_s))"#,
-    )
-    .unwrap();
-    let mut game = Game::from_bytes(&wasm, &manifest()).unwrap();
-    assert_eq!(game.step(0).unwrap(), u64::MAX);
-    assert!(game.frame().commands.is_empty());
+    let (mut host, frames) = session();
+    let image = host
+        .call(
+            20,
+            &[1u32.to_le_bytes(), 1u32.to_le_bytes(), [255; 4]].concat(),
+            8,
+        )
+        .unwrap();
+    let id = u64::from_le_bytes(image.try_into().unwrap());
+    let mut packet = vec![0; 4];
+    packet.extend(1u32.to_le_bytes());
+    packet.extend(image_draw(id, 0, false, 0.));
+    assert!(host.call(22, &packet, 0).is_err());
+    assert!(frames.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -167,29 +130,39 @@ fn linear_sprites_share_all_image_and_command_budgets_without_changing_nearest()
 }
 
 #[test]
-fn core_sprites_snapshot_pixels_and_reject_invalid_guest_ranges() {
-    for (pointer, length, expected) in [(0, 4, 0), (65535, 4, -1), (-1, 4, -1), (0, 5, -1)] {
-        let wasm = wat::parse_str(format!(r#"(module
-          (import "gamepkg" "draw_image" (func $image (param f32 f32 f32 f32 i32 i32 i32 i32) (result i32)))
-          (memory (export "memory") 1) (data (i32.const 0) "\ff\00\00\ff")
-          (func (export "gamepkg_tick") (param i32 i64) (result i64)
-            f32.const 0 f32.const 0 f32.const 100 f32.const 100
-            i32.const 1 i32.const 1 i32.const {pointer} i32.const {length} call $image
-            i32.const 0 i32.const 0 i32.store
-            local.get 0 if unreachable end
-            i64.extend_i32_s))"#)).unwrap();
-        let mut game = Game::from_bytes(&wasm, &manifest()).unwrap();
-        assert!(game.custom_renderer);
-        assert_eq!(game.step(0).unwrap(), expected as u64);
-        if expected == 0 {
-            let Command::Image { image, .. } = &game.frame().commands[0] else {
-                panic!("sprite missing")
-            };
-            assert_eq!(image.pixels(), &[255, 0, 0, 255]);
-            assert!(game.step(1).is_err());
-            assert!(game.frame().commands.is_empty());
+fn service_sprites_snapshot_pixels_and_reject_invalid_guest_ranges() {
+    for (pointer, length, expected) in [(0, 12, 8), (65535, 12, -1), (-1, 12, -1), (0, 13, -1)] {
+        let (host, frames) = session();
+        let source = format!(
+            r#"i32.const 20 i32.const {pointer} i32.const {length} i32.const 32 i32.const 8 call $call i32.const {expected} i32.ne if unreachable end"#
+        );
+        let body = if expected == 8 {
+            source
+                + r#"
+          i32.const 8 i32.const 0 i32.store
+          i32.const 64 i32.const 0 i32.store
+          i32.const 68 i32.const 1 i32.store
+          i32.const 72 i32.const 32 i64.load i64.store
+          i32.const 80 i32.const 0 i32.store
+          i32.const 84 i32.const 0 i32.store
+          i32.const 88 f32.const 100 f32.store
+          i32.const 92 f32.const 100 f32.store
+          i32.const 96 i32.const 0 i32.store
+          i32.const 100 i32.const -1 i32.store
+          i32.const 22 i32.const 64 i32.const 40 i32.const 0 i32.const 0 call $call if unreachable end
+        "#
         } else {
-            assert!(game.frame().commands.is_empty());
+            source
+        };
+        run(&body, host).unwrap();
+        let frames = frames.lock().unwrap();
+        if expected == 8 {
+            assert_eq!(
+                frames[0].draws[0].image.as_ref().unwrap().rgba,
+                [255, 0, 0, 255]
+            );
+        } else {
+            assert!(frames.is_empty());
         }
     }
 }

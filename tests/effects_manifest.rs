@@ -1,7 +1,7 @@
 use gamepkg::manifest::Manifest;
 #[test]
 fn effects_are_opt_in_and_memory_is_bounded_inside_the_signed_hard_limit() {
-    let original = include_str!("../examples/minimal/manifest.toml");
+    let original = include_str!("fixtures/legacy-minimal/manifest.toml");
     let old = Manifest::parse(original.as_bytes()).unwrap();
     assert_eq!(old.limits.effects_memory_bytes, None);
     assert!(!toml::to_string(&old)

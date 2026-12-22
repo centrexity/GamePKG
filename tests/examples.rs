@@ -29,36 +29,32 @@ fn checked_out_lockfiles_match_the_manifest_bytes_on_every_platform() {
 #[test]
 fn good_examples_are_signed_and_verified() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for name in [
-        "minimal",
-        "good/counter",
-        "good/byteorder-game",
-        "good/modular-game",
-        "good/asset-catalog",
-        "good/rom-required",
-        "good/collect-stars",
-        "good/save-counter",
-        "good/shape-playground",
-        "good/tone-pad",
-        "good/recorded-effects",
-        "good/shader-switch",
-        "good/component-playground",
-        "good/sprite-playground",
-        "good/png-sprite-playground",
-        "good/shader-texture",
-    ] {
+    let mut examples = vec![root.join("examples/minimal")];
+    examples.extend(
+        std::fs::read_dir(root.join("examples/good"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir()),
+    );
+    for example in examples {
+        let name = example.display();
+        let manifest = gamepkg::manifest::Manifest::parse(
+            &std::fs::read(example.join("manifest.toml")).unwrap(),
+        )
+        .unwrap();
+        assert!(manifest.uses_service_runtime());
+        assert!(manifest.native_service_entry.is_game_main());
         let temp = tempfile::tempdir().unwrap();
         let out = temp.path().join("example.gamepkg");
         let seed = [13; 32];
-        pack(&root.join("examples").join(name), &out, &seed)
-            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        pack(&example, &out, &seed).unwrap_or_else(|error| panic!("{name}: {error}"));
         let mut pkg = Package::open(&out).unwrap();
         verify(
             &mut pkg,
             SigningKey::from_bytes(&seed).verifying_key().as_bytes(),
         )
         .unwrap();
-        if name.ends_with("asset-catalog") {
+        if example.ends_with("asset-catalog") {
             assert_eq!(pkg.asset("levels/first.txt").unwrap(), b"level = 1\n");
         }
     }

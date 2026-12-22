@@ -244,15 +244,6 @@ impl Controller {
         }
         self.restore_pending.is_some()
     }
-    pub fn release(&mut self, ctx: &egui::Context) {
-        *self = Self::default();
-        release_pointer(ctx);
-    }
-}
-pub(super) fn release_pointer(ctx: &egui::Context) {
-    ctx.send_viewport_cmd(ViewportCommand::CursorGrab(CursorGrab::None));
-    ctx.send_viewport_cmd(ViewportCommand::CursorVisible(true));
-    ctx.set_cursor_icon(CursorIcon::Default);
 }
 pub(super) fn release_requested(input: &egui::InputState) -> bool {
     (input.modifiers.ctrl && input.modifiers.alt)

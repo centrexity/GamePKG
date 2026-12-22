@@ -1,5 +1,5 @@
 // A quiet triangle wave: hold Up for a higher pitch, Down for a lower pitch.
-pub fn game_tick(input: u32, state: u64) -> u64 {
+fn update(input: u32, state: u64) -> u64 {
     let period = if input & (4 | gamepkg::HELD_UP) != 0 { 120 } else if input & (8 | gamepkg::HELD_DOWN) != 0 { 480 } else { 240 };
     let mut samples = [0i16; 768];
     let mut phase = state as u32 % period;
@@ -14,4 +14,14 @@ pub fn game_tick(input: u32, state: u64) -> u64 {
     let x = if period == 480 { 140.0 } else if period == 120 { 500.0 } else { 320.0 };
     let _ = (gamepkg::draw_circle(x,240.0,45.0,0x64dcb4ff));
     phase as u64
+}
+
+pub fn game_main() {
+    let mut state = 0u64;
+    let mut previous_pad = 0u32;
+    while let Ok(Some(_)) = gamepkg::frame_begin() {
+        let input = gamepkg::frame_input(&mut previous_pad);
+        state = update(input, state);
+        if gamepkg::frame_present().is_err() || gamepkg::frame_wait().is_err() { break; }
+    }
 }

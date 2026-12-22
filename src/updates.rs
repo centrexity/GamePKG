@@ -131,7 +131,10 @@ impl Monitor {
 mod tests {
     use super::*;
     fn game() -> Manifest {
-        Manifest::parse(include_bytes!("../examples/minimal/manifest.toml")).unwrap()
+        Manifest::parse(include_bytes!(
+            "../tests/fixtures/legacy-minimal/manifest.toml"
+        ))
+        .unwrap()
     }
     #[test]
     fn completed_checks_are_discarded_after_library_identity_or_policy_changes() {

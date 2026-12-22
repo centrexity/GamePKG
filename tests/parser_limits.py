@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory(prefix='gamepkg-parser-limits-') as temporary:
         'let ignored = '+'1 + '*2000+'0;',
     ]
     for index,body in enumerate(cases):
-        (source/'source/src/lib.rs').write_text('pub fn game_tick(_:u32,state:u64)->u64 {'+body+' state }')
+        (source/'source/src/lib.rs').write_text('pub fn game_main() {'+body+' }')
         output=root/f'rejected-{index}.gamepkg'
         result=subprocess.run([str(CLI),'pack',str(source),'-o',str(output),'--key',str(key)],env=dict(os.environ,GAMEPKG_CONFIG=str(root/'settings.toml')),capture_output=True,text=True,timeout=10)
         assert result.returncode==1,(index,result.returncode,result.stderr)

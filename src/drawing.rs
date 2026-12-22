@@ -113,6 +113,7 @@ impl Frame {
     }
     /// Reuse only an immutable, byte-identical adjacent snapshot. Submission
     /// still charges its complete transfer size, including reused snapshots.
+    #[cfg(test)]
     pub(crate) fn image_snapshot(
         &self,
         width: u32,

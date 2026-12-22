@@ -1,5 +1,12 @@
-use gamepkg::{archive::Package, pack::pack, registry, runtime::Game, verify::verify_embedded};
-use std::{fs, path::Path};
+#[cfg(all(feature = "gui", any(target_os = "linux", windows)))]
+use gamepkg::{archive::Package, pack::pack, registry, verify::verify_embedded};
+use std::fs;
+#[cfg(all(feature = "gui", any(target_os = "linux", windows)))]
+use std::path::Path;
+#[cfg(all(feature = "gui", any(target_os = "linux", windows)))]
+#[path = "support/main_services.rs"]
+mod main_services;
+#[cfg(all(feature = "gui", any(target_os = "linux", windows)))]
 fn copy(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for item in fs::read_dir(from).unwrap() {
@@ -11,6 +18,7 @@ fn copy(from: &Path, to: &Path) {
         }
     }
 }
+#[cfg(all(feature = "gui", any(target_os = "linux", windows)))]
 #[test]
 fn play_history_achievements_and_storage_survive_sessions() {
     let temp = tempfile::tempdir().unwrap();
@@ -27,29 +35,45 @@ fn play_history_achievements_and_storage_survive_sessions() {
     let manifest = verify_embedded(&mut Package::open(&package).unwrap()).unwrap();
     let root = temp.path().join("library");
     registry::install(&root, &package, true).unwrap();
-    let cache = gamepkg::build::cache_path(&root, &manifest.id).unwrap();
-    fs::create_dir_all(cache.parent().unwrap()).unwrap();
-    let good=wat::parse_str("(module (import \"gamepkg\" \"achievement_unlock\" (func $unlock (param i32) (result i32))) (func (export \"gamepkg_tick\") (param i32 i64) (result i64) i32.const -1 call $unlock drop i32.const 0 call $unlock drop i64.const 0))").unwrap();
-    fs::write(&cache, &good).unwrap();
-    gamepkg::integrity::record_build(&cache, &good).unwrap();
     fs::write(root.join("unrelated-broken.gamepkg"), b"damaged").unwrap();
-    gamepkg::integrity::check(&root, &manifest.id).unwrap();
-    {
-        let mut game = Game::load(&root, &manifest.id).unwrap();
-        game.step(0).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        game.step(0).unwrap();
-        game.finish().unwrap();
-    }
+    let mut host =
+        gamepkg::port_host::owner::session(&manifest, main_services::Output, Default::default())
+            .unwrap();
+    host.call(40, &[], 40).unwrap();
+    assert_eq!(
+        host.call(73, &u32::MAX.to_le_bytes(), 4).unwrap(),
+        0u32.to_le_bytes()
+    );
+    assert_eq!(
+        host.call(73, &0u32.to_le_bytes(), 4).unwrap(),
+        1u32.to_le_bytes()
+    );
+    assert!(host.take_achievements().is_empty());
+    host.call(70, &[0; 8], 0).unwrap();
+    let committed = host.take_achievements();
+    assert_eq!(committed, [0]);
+    let mut history =
+        gamepkg::progress::Session::open(&root, &manifest.id, &manifest.creator_key).unwrap();
+    history.start();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    history
+        .tick(
+            &committed
+                .iter()
+                .map(|i| manifest.achievements[*i as usize].id.clone())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    history.finish().unwrap();
     let record = gamepkg::progress::load(&root, &manifest.id, &manifest.creator_key).unwrap();
     assert!(record.played_ms >= 20);
     assert_eq!(record.unlocked.len(), 1);
     let timestamp = record.unlocked["first_step"];
-    {
-        let mut game = Game::load(&root, &manifest.id).unwrap();
-        game.step(0).unwrap();
-        game.finish().unwrap();
-    }
+    let mut history =
+        gamepkg::progress::Session::open(&root, &manifest.id, &manifest.creator_key).unwrap();
+    history.start();
+    history.tick(&["first_step".into()]).unwrap();
+    history.finish().unwrap();
     assert_eq!(
         gamepkg::progress::load(&root, &manifest.id, &manifest.creator_key)
             .unwrap()
@@ -69,7 +93,7 @@ fn play_history_achievements_and_storage_survive_sessions() {
             .unwrap()
             .len()
     );
-    assert_eq!(usage.built_bytes, good.len() as u64 + 64);
+    assert_eq!(usage.built_bytes, 0);
     assert!(usage.estimated_bytes.is_none());
     let mut estimated = manifest.clone();
     estimated.limits.recommended_storage_bytes = Some(1);
@@ -99,14 +123,16 @@ fn play_history_achievements_and_storage_survive_sessions() {
     // A trap must not unlock anything, even if the guest called the API first.
     let other_root = temp.path().join("trapped");
     registry::install(&other_root, &package, true).unwrap();
-    let other_cache = gamepkg::build::cache_path(&other_root, &manifest.id).unwrap();
-    fs::create_dir_all(other_cache.parent().unwrap()).unwrap();
-    fs::write(&other_cache,wat::parse_str("(module (import \"gamepkg\" \"achievement_unlock\" (func $u (param i32) (result i32))) (func (export \"gamepkg_tick\") (param i32 i64) (result i64) i32.const 0 call $u drop unreachable))").unwrap()).unwrap();
-    gamepkg::integrity::record_build(&other_cache, &fs::read(&other_cache).unwrap()).unwrap();
-    {
-        let mut game = Game::load(&other_root, &manifest.id).unwrap();
-        assert!(game.step(0).is_err());
-    }
+    let mut trapped =
+        gamepkg::port_host::owner::session(&manifest, main_services::Output, Default::default())
+            .unwrap();
+    trapped.call(40, &[], 40).unwrap();
+    trapped.call(73, &0u32.to_le_bytes(), 4).unwrap();
+    assert!(trapped.take_achievements().is_empty());
+    // A real guest traps without submitting its staged frame; the session is discarded.
+    assert!(main_services::guest("unreachable")
+        .run(move |op, r, c| trapped.call(op, r, c))
+        .is_err());
     assert!(
         gamepkg::progress::load(&other_root, &manifest.id, &manifest.creator_key)
             .unwrap()
@@ -118,7 +144,7 @@ fn play_history_achievements_and_storage_survive_sessions() {
 fn achievement_manifest_rejects_duplicates_and_invalid_identifiers() {
     let text = fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/examples/minimal/manifest.toml"
+        "/tests/fixtures/legacy-minimal/manifest.toml"
     ))
     .unwrap();
     for suffix in ["[[achievements]]\nid='../escape'\ntitle='x'\ndescription='x'", "[[achievements]]\nid='same'\ntitle='x'\ndescription='x'\n[[achievements]]\nid='same'\ntitle='y'\ndescription='y'"] { assert!(gamepkg::manifest::Manifest::parse(format!("{text}\n{suffix}").as_bytes()).is_err()); }

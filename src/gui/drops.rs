@@ -35,9 +35,6 @@ impl App {
             return;
         }
         let outcome = (|| {
-            if self.player.is_some() {
-                return Err("Return to the library before dropping a file.");
-            }
             if self.result.is_some() {
                 return Err("Wait for the current operation to finish, then drop your file again.");
             }
@@ -148,7 +145,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("sample with spaces.gamepkg");
         crate::pack::pack(
-            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/minimal")),
+            std::path::Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/legacy-minimal"
+            )),
             &path,
             &[61; 32],
         )
