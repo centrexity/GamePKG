@@ -6,17 +6,10 @@
   <title>Game source policy — GamePKG</title>
   <meta name="description" content="How GamePKG rejects guest dependencies and provides scoped host functions.">
   <link rel="icon" type="image/png" href="../assets/gamepkg-icon.png">
-  <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10171d; color: #e8eef1; line-height: 1.6; }
-    body { margin: 0; } main { max-width: 780px; margin: auto; padding: 36px 24px 60px; }
-    a { color: #91dfc7; } h1 { line-height: 1.15; font-size: clamp(2rem, 6vw, 3.5rem); }
-    h2 { margin-top: 2rem; } li { margin: .6rem 0; } pre { overflow-x: auto; padding: 16px; background: #1b2931; border-radius: 8px; }
-    .notice { padding: 16px; border-left: 3px solid #91dfc7; background: #17232b; } code { font-size: .95em; }
-    footer { margin-top: 36px; border-top: 1px solid #40535e; padding-top: 18px; }
-  </style>
+<link rel="stylesheet" href="../assets/site.css">
 </head>
-<body><main>
-<nav aria-label="Main"><a href="../index.html">← GamePKG</a> · <a href="index.html">Start playing</a> · <a href="developers.html">Developer instructions</a></nav>
+<body><header class="site-header"><nav aria-label="Main navigation"><a class="site-brand" href="../index.html"><img src="../assets/gamepkg-icon.png" alt="" width="36" height="36">GamePKG</a><div class="site-links"><a href="../index.html">Home</a><a href="../guide/index.html">Start playing</a><a href="../guide/ports.html">Ports</a><a href="../guide/security.html">Security</a><a href="../guide/developers.html">Developers</a><a href="../spec/index.html">Format</a><a href="../support/index.html">Support</a><a href="https://github.com/centrexity/GamePKG">GitHub</a></div></nav></header><main>
+
 <h1>Game source policy.</h1>
 <p>Games have no Cargo dependencies. GamePKG injects scoped <code>gamepkg::</code> functions for input, assets, selected ROMs, saves, drawing, shaders, textures, audio and achievements.</p>
 <h2>No dependency exceptions</h2>

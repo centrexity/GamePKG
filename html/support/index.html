@@ -7,7 +7,7 @@
   <meta name="description" content="Help build a safer way to share and play games. Support GamePKG or join our mining group.">
   <link rel="icon" type="image/png" href="../assets/gamepkg-icon.png">
   <style>
-    :root { color-scheme:dark; --bg:#10171d; --panel:#18232c; --ink:#edf3f6; --muted:#b2c2cc; --accent:#91ebbe; --border:#34454f; }
+
     * { box-sizing:border-box; } body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.65 system-ui,sans-serif; }
     main { max-width:960px; margin:auto; padding:28px 24px 60px; } nav { display:flex; justify-content:space-between; flex-wrap:wrap; gap:16px; }
     a { color:var(--accent); text-underline-offset:4px; } a:focus-visible,button:focus-visible { outline:3px solid var(--accent); outline-offset:5px; }
@@ -26,9 +26,10 @@
     footer { margin-top:44px; border-top:1px solid var(--border); padding-top:24px; color:var(--muted); font-size:14px; }
     @media(max-width:680px) { .grid { grid-template-columns:1fr; } .hero { align-items:flex-start; gap:18px; } .hero img { width:80px; height:80px; border-radius:18px; } }
   </style>
+<link rel="stylesheet" href="../assets/site.css">
 </head>
-<body><main>
-  <nav aria-label="Main"><a href="../index.html">← GamePKG</a><a href="../guide/index.html">Start playing</a></nav>
+<body><header class="site-header"><nav aria-label="Main navigation"><a class="site-brand" href="../index.html"><img src="../assets/gamepkg-icon.png" alt="" width="36" height="36">GamePKG</a><div class="site-links"><a href="../index.html">Home</a><a href="../guide/index.html">Start playing</a><a href="../guide/ports.html">Ports</a><a href="../guide/security.html">Security</a><a href="../guide/developers.html">Developers</a><a href="../spec/index.html">Format</a><a href="../support/index.html" aria-current="page">Support</a><a href="https://github.com/centrexity/GamePKG">GitHub</a></div></nav></header><main>
+
   <div class="hero"><img src="../assets/gamepkg-icon.png" alt="GamePKG shield and game package icon" width="128" height="128"><div><div class="eyebrow">Built together</div><h1>Support GamePKG.</h1><p class="lead">Help build a safer way to share and play games.</p></div></div>
   <p>Your support helps maintain the host, improve protections, and make GamePKG easier to use.</p>
   <section class="card" aria-labelledby="paypal-title"><h2 id="paypal-title">PayPal</h2><a id="paypal" class="payment" role="link" aria-disabled="true">Support with PayPal</a><p id="paypal-hint" class="hint">Details coming soon.</p></section>

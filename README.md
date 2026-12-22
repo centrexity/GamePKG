@@ -1,4 +1,8 @@
-# GamePKG — signed, source-first game packages
+# GamePKG
+
+**Signed, source-first game packages.**
+
+[Download](https://github.com/centrexity/GamePKG/releases/latest) · [Start playing](html/guide/index.html) · [Ports directory](https://github.com/centrexity/GamePKG_Ports) · [Security model](docs/PORT_SERVICES.md) · [Format specification](html/spec/index.html)
 
 GamePKG runs games from signed packages. A package carries its source, assets
 and a creator signature; the host verifies that signature before installing,
@@ -7,7 +11,7 @@ graphics, controller, audio or network access. They call GamePKG-owned services,
 and the host enforces the permissions and resource limits in the signed manifest.
 
 This repository contains the generic host: CLI, desktop library, isolated build
-policies, Wasm/native runtimes, shared host services and the public source
+policies, native runtime and historical Wasm infrastructure, shared host services and the public source
 format. Ports live in the separate GamePKG Ports project and own game-specific
 engines, source trees and media handling.
 

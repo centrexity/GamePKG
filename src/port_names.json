@@ -1,0 +1,18 @@
+{
+  "com.gamepkg.2048": "PC - 2048",
+  "com.gamepkg.arkanoo": "PC - Arkanoo",
+  "com.gamepkg.zelda3": "SNES - Zelda3",
+  "com.gamepkg.doom": "PC - DOOM",
+  "com.gamepkg.cube2": "PC - Cube 2: Sauerbraten",
+  "com.gamepkg.takedawn": "XBOX - Burnout 3: Takedown",
+  "com.gamepkg.halo": "XBOX - Halo: Combat Evolved",
+  "com.gamepkg.pokemon-yellow": "GB - Pokemon Yellow",
+  "com.gamepkg.sms-port": "GC - Super Mario Sunshine",
+  "com.sirdorksalot.blastcorps": "N64 - Blast Corps",
+  "com.sirdorksalot.tm2": "PS1 - Twisted Metal 2",
+  "com.gamepkg.sonic-the-hedgehog": "GEN - Sonic the Hedgehog",
+  "com.pokemon.yellow.gamepkg.native": "GB - Pokemon Yellow",
+  "com.pokemon.yellow.gamepkg": "GB - Pokemon Yellow",
+  "com.gamepkg.windwaker": "GC - The Legend of Zelda: The Wind Waker",
+  "com.gamepkg.takedawn-smoke": "XBOX - Burnout 3: Takedown (Smoke test)"
+}

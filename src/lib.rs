@@ -20,6 +20,7 @@ pub mod memory_budget;
 pub mod music;
 pub mod native_config;
 pub mod pack;
+pub mod port_labels;
 mod portability;
 pub mod source;
 #[doc(hidden)]

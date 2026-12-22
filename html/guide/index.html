@@ -6,29 +6,22 @@
   <title>Start playing — GamePKG</title>
   <meta name="description" content="Install GamePKG, inspect a signed game, build it locally, and play with scoped access to assets and your selected ROM.">
   <link rel="icon" type="image/png" href="../assets/gamepkg-icon.png">
-  <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10171d; color: #e8eef1; line-height: 1.6; }
-    body { margin: 0; } main { max-width: 780px; margin: auto; padding: 36px 24px 60px; }
-    a { color: #91dfc7; } h1 { line-height: 1.15; font-size: clamp(2rem, 6vw, 3.5rem); }
-    h2 { margin-top: 2rem; } li { margin: .6rem 0; } pre { overflow-x: auto; padding: 16px; background: #1b2931; border-radius: 8px; }
-    .notice { padding: 16px; border-left: 3px solid #91dfc7; background: #17232b; } code { font-size: .95em; }
-    footer { margin-top: 36px; border-top: 1px solid #40535e; padding-top: 18px; }
-  </style>
+<link rel="stylesheet" href="../assets/site.css">
 </head>
-<body><main>
-  <nav aria-label="Main"><a href="../index.html">← GamePKG</a> · <a href="https://github.com/centrexity/GamePKG">Source and downloads</a> · <a href="developers.html">Developer instructions</a></nav>
+<body><header class="site-header"><nav aria-label="Main navigation"><a class="site-brand" href="../index.html"><img src="../assets/gamepkg-icon.png" alt="" width="36" height="36">GamePKG</a><div class="site-links"><a href="../index.html">Home</a><a href="../guide/index.html" aria-current="page">Start playing</a><a href="../guide/ports.html">Ports</a><a href="../guide/security.html">Security</a><a href="../guide/developers.html">Developers</a><a href="../spec/index.html">Format</a><a href="../support/index.html">Support</a><a href="https://github.com/centrexity/GamePKG">GitHub</a></div></nav></header><main>
+
   <h1>Start playing with GamePKG.</h1>
   <p>Inspect the creator and permissions, build the game on your machine, then play through the host’s scoped runtime.</p>
   <p class="notice">Inspect the source and declared permissions before building. Creators host their packages; GamePKG verifies the packages you choose and builds them in isolation.</p>
   <h2>Set up the host</h2>
   <p>Play opens each game in its own process and window. Closing the library leaves running games open; closing a game finishes its session and saves progress.</p>
-  <p>Download the <a href="https://github.com/centrexity/GamePKG/releases/tag/v0.1.17">Linux or Windows CLI and desktop app</a>, verify its checksum and extract it. Follow the <a href="https://github.com/centrexity/GamePKG/blob/main/docs/INSTALL.md">installation instructions</a> to install Rust, the Wasm target, isolation tools and the pinned Slang compiler. Windows uses a matching Linux compiler in WSL 2; follow the <a href="https://github.com/centrexity/GamePKG/blob/main/docs/INSTALL_WINDOWS.md">Windows setup guide</a>.</p>
+  <p>Download the <a href="https://github.com/centrexity/GamePKG/releases/tag/v0.4.4">Linux or Windows CLI and desktop app</a>, verify its checksum and extract it. Follow the <a href="https://github.com/centrexity/GamePKG/blob/main/docs/INSTALL.md">installation instructions</a> to configure the verified native toolchain and isolation tools. Windows uses a matching Linux compiler in WSL 2; follow the <a href="https://github.com/centrexity/GamePKG/blob/main/docs/INSTALL_WINDOWS.md">Windows setup guide</a>.</p>
   <pre><code>./bin/gamepkg-gui</code></pre>
   <p>To build the host from source instead, follow the <a href="https://github.com/centrexity/GamePKG#readme">repository build instructions</a>.</p>
-  <p>In <strong>Settings</strong>, enter your Slang 2026.19 installation folder. Native C-based source ports need Clang 18 and lld-18. Their separate Wasm build also needs wasi-libc and the Clang 18 Wasm runtime. A separate WASI installation can be selected with <strong>C/WASI build tools folder</strong>; check the tools and save settings. New configurations use Vulkan with WGSL shader output. OpenGL can be chosen explicitly. Set your library folder, memory ceiling, sound volume, and update-check interval, then choose <strong>Save settings</strong>.</p>
-  <h2>Try the signed demos</h2>
-  <p>Choose <strong>Add</strong> in Library, enter the <a href="https://github.com/centrexity/GamePKG/releases/download/v0.1.6/demos.gamepkglist">demo catalog URL</a>, and choose <strong>Import .gamepkglist</strong>. It adds signed sample packages as <strong>Not downloaded</strong>. Select a game, approve its creator, then Build and Play. Some packages require player-provided ROM files; review their requirements before playing. Players need no signing key. The <a href="https://github.com/centrexity/GamePKG/releases/download/v0.1.6/demos.gamepkgstore">portable demo store</a> includes signed packages for offline import.</p>
-  <p>Click a game’s name or icon to open its page for Play, Build, ROM files, updates, integrity checks and package details. On Linux, Build compiles for the local CPU only; Build Wasm and Play Wasm are separate actions. Games that do not use shaders do not need Slang for their native build. Click a ROM file field to open the system file picker; the selected location is remembered for that game. Cancelling keeps your previous choice.</p>
+  <p>In <strong>Settings</strong>, enter your Slang 2026.19 installation folder. Native C-based source ports need Clang 18 and lld-18. Check the tools and save settings. New configurations use Vulkan with WGSL shader output. OpenGL can be chosen explicitly. Set your library folder, memory ceiling, sound volume, and update-check interval, then choose <strong>Save settings</strong>.</p>
+  <h2>Browse native ports</h2>
+  <p>Open the <a href="ports.html">ports directory</a> or choose <strong>Add</strong> in the desktop library and import the official ports catalog. Review each package’s requirements; the legacy demo packages require migration to native services.</p>
+  <p>Click a game’s name or icon to open its page for Play, Build, ROM files, updates, integrity checks and package details. GamePKG 0.4.4 uses native ports; Build compiles for your current target. Games that do not use shaders do not need Slang for their native build. Click a ROM file field to open the system file picker; the selected location is remembered for that game. Cancelling keeps your previous choice.</p>
   <p>Follow the package’s controls when playing. Choose <strong>Back to game</strong> to return to its page, then <strong>Back to library</strong> to browse your games. The signed demo manifests include working update URLs.</p>
   <h2>Drop a package or game list</h2>
   <p>Drag one <code>.gamepkg</code> or <code>.gamepkglist</code> file from your file manager anywhere into the library window. A package is verified and shown for creator review before installation; <strong>Cancel package review</strong> discards it. A list adds <strong>Not downloaded</strong> entries without fetching games. Finish or cancel a review before dropping another file, and return to Library first when playing.</p>

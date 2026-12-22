@@ -1,6 +1,7 @@
 """Validate and stage public documentation; the authenticated library stays local."""
 import argparse
 import hashlib
+import json
 from html.parser import HTMLParser
 from pathlib import Path
 import shutil
@@ -51,6 +52,21 @@ def check():
             assert target in allowed, f'{path}: unpublished local target: {link}'
             if url.fragment and target in pages:
                 assert unquote(url.fragment) in pages[target].ids, f'{path}: missing fragment: {link}'
+    labels = json.loads((PROJECT / 'src/port_names.json').read_text())
+    directory = (ROOT / 'guide/ports.html').read_text()
+    for title in labels.values():
+        assert ' - ' in title, f'Port label lacks platform: {title}'
+    # Every canonical catalog label has exactly one heading in the public directory.
+    canonical = {key: value for key, value in labels.items()
+                 if key not in {'com.pokemon.yellow.gamepkg.native', 'com.pokemon.yellow.gamepkg',
+                                'com.gamepkg.windwaker', 'com.gamepkg.takedawn-smoke'}}
+    import html
+    for title in canonical.values():
+        assert directory.count(f'<h2>{html.escape(title)}</h2>') == 1, f'Port directory label mismatch: {title}'
+    for path in pages:
+        source = path.read_text()
+        assert 'assets/site.css' in source and 'class="site-header"' in source, f'Page missing shared theme: {path}'
+        assert source.count('aria-current="page"') == (0 if path.name == 'allowlist.html' else 1), f'Incorrect nav state: {path}'
     return pages
 
 if __name__ == '__main__':

@@ -43,6 +43,9 @@
   </keywords>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.4" date="2026-12-21">
+      <description><p>Compact charcoal-and-teal library, platform filters, consistent port names, and streamlined game actions.</p></description>
+    </release>
     <release version="0.4.3" date="2026-12-21">
       <description>
         <p>Display the game catalog immediately and verified installed games progressively, with package and build checks performed in the background.</p>

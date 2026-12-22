@@ -1,4 +1,4 @@
-# Signed native runtime configuration (GamePKG 0.4.3)
+# Signed native runtime configuration (GamePKG 0.4.4)
 
 A dependency-free `core-v1` source game can declare `native_services = true`
 and use the optional signed `native_runtime` manifest table. GamePKG validates

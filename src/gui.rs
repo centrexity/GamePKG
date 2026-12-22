@@ -66,6 +66,7 @@ pub struct App {
     additional_rom_paths: Vec<String>,
     library_filter: library_view::Filter,
     library_search: String,
+    library_platform: usize,
     library_pagination: library_view::Pagination,
     show_add: bool,
     show_settings: bool,
@@ -1201,87 +1202,97 @@ impl eframe::App for App {
                 egui::TextureOptions::LINEAR,
             ));
         }
-        egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                if let Some(icon) = &self.brand_icon {
-                    ui.image((icon.id(), egui::vec2(38.0, 38.0)));
-                }
-                ui.label(egui::RichText::new("GamePKG").size(23.0).strong());
-                ui.add_space(16.0);
-                if ui
-                    .selectable_label(
-                        !self.show_add && !self.show_settings && !self.show_support,
-                        "Library",
-                    )
-                    .clicked()
-                {
-                    self.show_add = false;
-                    self.show_settings = false;
-                    self.show_support = false;
-                    self.close_game_page();
-                    self.preview = None;
-                }
-                if ui
-                    .add_enabled(
-                        self.result.is_none(),
-                        egui::SelectableLabel::new(self.show_settings, "Settings"),
-                    )
-                    .clicked()
-                {
-                    self.show_add = false;
-                    self.show_settings = true;
-                    self.show_support = false;
-                    self.preview = None;
-                    match crate::settings::load() {
-                        Ok(settings) => self.settings_draft = settings,
-                        Err(e) => self.status = format!("Unable to load settings: {e:#}"),
+        egui::TopBottomPanel::top("navigation")
+            .frame(
+                egui::Frame::default()
+                    .fill(ctx.style().visuals.window_fill)
+                    .inner_margin(egui::Margin::symmetric(20, 6)),
+            )
+            .show(ctx, |ui| {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(icon) = &self.brand_icon {
+                        ui.image((icon.id(), egui::vec2(38.0, 38.0)));
                     }
-                }
-                if ui.selectable_label(self.show_support, "Support").clicked() {
-                    self.open_support();
-                }
-            });
-            if let Some(text) = self.registration.banner(std::time::SystemTime::now()) {
-                egui::Frame::NONE
-                    .fill(egui::Color32::from_rgb(0x5a, 0x3d, 0x00))
-                    .inner_margin(egui::Margin::symmetric(14, 10))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    egui::RichText::new(text)
-                                        .size(17.0)
-                                        .strong()
-                                        .color(egui::Color32::from_rgb(0xff, 0xe0, 0x9a)),
-                                );
+                    ui.label(egui::RichText::new("GamePKG").size(23.0).strong());
+                    ui.add_space(16.0);
+                    if ui
+                        .selectable_label(
+                            !self.show_add && !self.show_settings && !self.show_support,
+                            "Library",
+                        )
+                        .clicked()
+                    {
+                        self.show_add = false;
+                        self.show_settings = false;
+                        self.show_support = false;
+                        self.close_game_page();
+                        self.preview = None;
+                    }
+                    if ui
+                        .add_enabled(
+                            self.result.is_none(),
+                            egui::SelectableLabel::new(self.show_settings, "Settings"),
+                        )
+                        .clicked()
+                    {
+                        self.show_add = false;
+                        self.show_settings = true;
+                        self.show_support = false;
+                        self.preview = None;
+                        match crate::settings::load() {
+                            Ok(settings) => self.settings_draft = settings,
+                            Err(e) => self.status = format!("Unable to load settings: {e:#}"),
+                        }
+                    }
+                    if ui.selectable_label(self.show_support, "Support").clicked() {
+                        self.open_support();
+                    }
+                });
+                if let Some(text) = self.registration.banner(std::time::SystemTime::now()) {
+                    let dark = ui.visuals().dark_mode;
+                    let banner_fill = if dark {
+                        egui::Color32::from_rgb(35, 32, 26)
+                    } else {
+                        egui::Color32::from_rgb(250, 240, 219)
+                    };
+                    let notice = if dark {
+                        egui::Color32::from_rgb(232, 184, 112)
+                    } else {
+                        egui::Color32::from_rgb(121, 75, 9)
+                    };
+                    egui::Frame::NONE
+                        .fill(banner_fill)
+                        .corner_radius(5)
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new(text).size(13.0).color(notice));
                                 ui.label(
                                     egui::RichText::new(
-                                        "Registration is optional. Trial play is never blocked.",
+                                        "Registration is optional; trial play is never blocked.",
                                     )
                                     .size(12.0)
-                                    .color(egui::Color32::from_rgb(0xe6, 0xc9, 0x8c)),
+                                    .color(theme::muted(ui)),
                                 );
+                                if ui.button("Register").clicked() {
+                                    ctx.open_url(egui::OpenUrl::new_tab(
+                                        crate::support::details().registration_url.clone(),
+                                    ));
+                                }
+                                if ui
+                                    .button("Enter code")
+                                    .on_hover_text("Enter registration code")
+                                    .clicked()
+                                {
+                                    self.registration_code_open = true;
+                                    self.registration_code_status = None;
+                                }
                             });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.button("Enter registration code").clicked() {
-                                        self.registration_code_open = true;
-                                        self.registration_code_status = None;
-                                    }
-                                    if ui.add(theme::primary("Register")).clicked() {
-                                        let url =
-                                            crate::support::details().registration_url.clone();
-                                        ctx.open_url(egui::OpenUrl::new_tab(url));
-                                    }
-                                },
-                            );
                         });
-                    });
-            }
-            ui.add_space(8.0);
-        });
+                }
+                ui.add_space(8.0);
+            });
         if self.registration_code_open {
             egui::Window::new("Enter registration code")
                 .collapsible(false)
@@ -1517,23 +1528,25 @@ impl eframe::App for App {
             let scroll = if std::mem::take(&mut self.library_pagination.scroll_to_top) { scroll.vertical_scroll_offset(0.0) } else { scroll };
             scroll.show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.heading("Your games");
-                if ui.add_enabled(self.result.is_none(), egui::Button::new("Add")).clicked() { self.open_add_page(); }
-                for (label,value) in [("Installed",self.installed.len().to_string()),("Ready to play",self.installed.iter().filter(|m|self.ready_to_play(m)).count().to_string()),(if self.library_space.is_some_and(|s|s.on_disk_bytes.is_none()){"File sizes"}else{"Storage used"},self.library_space.map(|s| s.display_bytes()).unwrap_or_else(||"—".into()))] {
-                    let width = ui.fonts(|fonts| {
-                        fonts.layout_no_wrap(label.to_owned(), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color()).size().x
-                            + fonts.layout_no_wrap(value.clone(), egui::FontId::proportional(18.0), ui.visuals().hyperlink_color).size().x
-                    }) + ui.spacing().item_spacing.x + 24.0;
-                    if ui.available_size_before_wrap().x < width { ui.end_row(); }
-                    egui::Frame::group(ui.style()).inner_margin(egui::Margin::symmetric(10,6)).corner_radius(10).show(ui,|ui| {
-                        ui.horizontal(|ui| {ui.label(label);ui.label(egui::RichText::new(value).size(18.0).strong().color(ui.visuals().hyperlink_color));});
-                    });
-                }
+                ui.heading("Library");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(self.result.is_none(), theme::primary("+ Add games")).clicked() { self.open_add_page(); }
+                    if ui.add_enabled(self.result.is_none(), egui::Button::new("Refresh")).on_hover_text("Reload games and saved catalog lists").clicked() {
+                        self.begin_work(|| {
+                            let message = crate::registry::default_root().and_then(|root| crate::catalog::sources::refresh(&root))
+                                .unwrap_or_else(|error| format!("Unable to refresh saved lists: {error:#}"));
+                            Ok(Work::Message(message))
+                        });
+                    }
+                });
             });
-            if self.library_loading() {
-                ui.label(egui::RichText::new("Loading library…").strong());
-            }
-            ui.label("Choose a game to build, play or explore.");
+            let installed = self.installed.len();
+            let ready = self.installed.iter().filter(|m| self.ready_to_play(m)).count();
+            let size=self.library_space.map(|s|s.display_bytes()).unwrap_or_else(||"—".into());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(format!("{installed} installed   ·   {ready} ready to play   ·   {size} storage")).color(theme::muted(ui)));
+                if self.library_loading() { ui.spinner(); ui.label("Checking library…"); }
+            });
             ui.add_space(12.0);
             self.library_filters(ui);
             let inspect = self.library_games(ui);
@@ -1545,21 +1558,24 @@ impl eframe::App for App {
                 if ui.add_enabled(self.result.is_none() && self.source.trim().ends_with(".gamepkgstore") && std::path::Path::new(self.source.trim()).is_file(),egui::Button::new("Repair assets")).on_hover_text("Use the retained verified package and the original local store bundle entered on the Add page.").clicked() {if let Some(id)=name.strip_suffix(".gamepkg") {integrity=Some((id.to_owned(),true,Some(PathBuf::from(self.source.trim()))));}}
             }
             if !self.library_loading() && self.installed.is_empty() && self.catalog.is_empty() && self.rejected.is_empty() { ui.label("No games yet. Import a game list or install a package."); }
-            ui.label(&self.status);
-            if ui.add_enabled(self.result.is_none(), egui::Button::new("Refresh library")).on_hover_text("Reload local games and update all saved list URLs without downloading game packages.").clicked() {
-                self.begin_work(|| {
-                    // Always reload local rows, including when updating saved
-                    // lists fails because the library is no longer readable.
-                    let message = crate::registry::default_root()
-                        .and_then(|root| crate::catalog::sources::refresh(&root))
-                        .unwrap_or_else(|error| format!("Unable to refresh saved lists: {error:#}"));
-                    Ok(Work::Message(message))
-                });
-            }
+            if !self.status.is_empty() { ui.label(&self.status); }
             if let Some((id,fix,store)) = integrity {
                 self.begin_work(move || { let root=crate::registry::default_root()?; Ok(Work::Message(if fix {crate::integrity::fix_with_store(&root,&id,store.as_deref())?} else {crate::integrity::check(&root,&id)?})) });
             }
-            if let Some(id)=inspect {self.open_game_page(&id);}
+            if let Some(action)=inspect {
+                match action {
+                    library_view::LibraryAction::Details(id) => self.open_game_page(&id),
+                    library_view::LibraryAction::Play(id) => {
+                        self.open_game_page(&id);
+                        if self.selected_game.as_deref()==Some(&id) && self.pending.is_none() && self.pending_store.is_none()
+                            && self.installed.iter().find(|m|m.id==id).is_some_and(|m|self.ready_to_play(m))
+                            && self.result.is_none() {
+                            self.split_count=None;
+                            self.launch_selected(id,true,None);
+                        }
+                    }
+                }
+            }
             ui.label(format!("Library storage used: {} (shared assets, caches, saves and play history included)", self.library_space.map(|s| s.details()).unwrap_or_else(|| if self.storage_scanner.pending() { "Calculating…".into() } else { "Unavailable".into() })));
             ui.separator(); ui.label(concat!("GamePKG ", env!("CARGO_PKG_VERSION")));
             ui.hyperlink_to("GamePKG • Apache 2.0", "https://gamepkg.com");

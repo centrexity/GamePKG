@@ -7,7 +7,7 @@
   <title>GamePKG — Play games safely</title>
   <link rel="icon" type="image/png" href="assets/gamepkg-icon.png">
   <style>
-    :root { color-scheme: dark; --bg:#10171d; --panel:#18232c; --ink:#edf3f6; --muted:#b2c2cc; --accent:#91ebbe; --border:#34454f; }
+
     * { box-sizing:border-box; }
     body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.65 system-ui,sans-serif; }
     a { color:var(--accent); text-underline-offset:4px; }
@@ -42,24 +42,24 @@
     .skip { position:absolute; left:-9999px; } .skip:focus { left:16px; top:16px; background:var(--bg); padding:12px; z-index:2; }
     @media(max-width:700px) { .wrap { padding:0 20px; } .hero { padding-top:44px; } .steps { grid-template-columns:1fr; } .lead { font-size:20px; } th,td { padding:12px 8px; } }
   </style>
+<link rel="stylesheet" href="assets/site.css">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <header><div class="wrap"><nav aria-label="Main navigation">
-    <a class="brand" href="./"><img src="assets/gamepkg-icon.png" alt="" width="42" height="42" style="vertical-align:middle;border-radius:10px;margin-right:10px">GamePKG</a>
-    <div class="links"><a href="#protections">Protections</a><a href="#access">Game access</a><a href="support/index.html">Support</a><a href="guide/developers.html">Developers</a><a href="https://github.com/centrexity/GamePKG">Source on GitHub</a></div>
-  </nav></div></header>
+  <header class="site-header"><nav aria-label="Main navigation"><a class="site-brand" href="index.html"><img src="assets/gamepkg-icon.png" alt="" width="36" height="36">GamePKG</a><div class="site-links"><a href="index.html" aria-current="page">Home</a><a href="guide/index.html">Start playing</a><a href="guide/ports.html">Ports</a><a href="guide/security.html">Security</a><a href="guide/developers.html">Developers</a><a href="spec/index.html">Format</a><a href="support/index.html">Support</a><a href="https://github.com/centrexity/GamePKG">GitHub</a></div></nav></header>
   <main id="main" class="wrap">
-    <div class="hero">
+    <div class="hero home-hero">
+      <div class="hero-copy">
       <div class="eyebrow">Transparent games. Local builds.</div>
       <h1>Know what you play.</h1>
       <p class="lead">Know what you run. Control what it can access.</p>
       <p>See the source, review permissions, and verify the creator before you play. GamePKG builds your chosen packages locally and limits their access through an isolated runtime. GamePKG is a package format and player; creators host their own games, and you choose where to obtain them.</p>
-      <a class="button" href="https://github.com/centrexity/GamePKG/releases/download/v0.4.3/gamepkg-0.4.3-linux-x86_64.tar.gz">Download for Linux</a>
-      <a class="button" href="https://github.com/centrexity/GamePKG/releases/download/v0.4.3/gamepkg-0.4.3-windows-x86_64.zip">Download for Windows</a>
-      <p>Verify your download with the <a href="https://github.com/centrexity/GamePKG/releases/tag/v0.4.3">release checksums</a>. Native source builds use GamePKG’s verified toolchain; playback opens in a separate game process and window. The library stays available. Follow the <a href="https://github.com/centrexity/GamePKG/blob/main/docs/INSTALL_WINDOWS.md">Windows setup guide</a>.</p>
-      <p>Find native port recipes and qualification status in <a href="https://github.com/centrexity/GamePKG_Ports">GamePKG Ports</a>. Some packages require original ROM files you supply. Players need no signing key. Legacy Tick/Wasm demos require migration to native game_main services for GamePKG 0.4.3.</p>
+      <a class="button" href="https://github.com/centrexity/GamePKG/releases/download/v0.4.4/gamepkg-0.4.4-linux-x86_64.tar.gz">Download for Linux</a>
+      <a class="button" href="https://github.com/centrexity/GamePKG/releases/download/v0.4.4/gamepkg-0.4.4-windows-x86_64.zip">Download for Windows</a>
+      <p>Verify your download with the <a href="https://github.com/centrexity/GamePKG/releases/tag/v0.4.4">release checksums</a>. Native source builds use GamePKG’s verified toolchain; playback opens in a separate game process and window. The library stays available. Follow the <a href="https://github.com/centrexity/GamePKG/blob/main/docs/INSTALL_WINDOWS.md">Windows setup guide</a>.</p>
+      <p>Find native port recipes and qualification status in <a href="https://github.com/centrexity/GamePKG_Ports">GamePKG Ports</a>. Some packages require original ROM files you supply. Players need no signing key. Legacy Tick/Wasm demos require migration to native game_main services for GamePKG 0.4.4.</p>
 
+      </div><img class="hero-art" src="assets/gamepkg-icon.png" alt="" width="320" height="320">
     </div>
     <section aria-labelledby="why"><h2 id="why">A game package you can inspect.</h2>
       <p>An opaque executable is difficult to review. When launched without a sandbox, it may inherit your account's access to files, network connections, and other programs. GamePKG brings source visibility, signed contents, restricted builds, and declared capabilities into one workflow.</p>

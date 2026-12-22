@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32, FontFamily, FontId, Stroke, TextStyle};
 
-pub(super) const ACCENT: Color32 = Color32::from_rgb(73, 224, 193);
+pub(super) const ACCENT: Color32 = Color32::from_rgb(69, 211, 188);
 pub(super) fn install_click_cursor(ctx: &egui::Context) {
     ctx.on_end_pass(
         "gamepkg_click_cursor",
@@ -29,21 +29,21 @@ pub(super) fn apply(ctx: &egui::Context, dark: bool, scale: u16) {
     };
     let (background, surface, raised, text, muted, border) = if dark {
         (
-            Color32::from_rgb(10, 19, 32),
-            Color32::from_rgb(17, 32, 50),
-            Color32::from_rgb(28, 49, 71),
-            Color32::from_rgb(241, 247, 255),
-            Color32::from_rgb(181, 202, 222),
-            Color32::from_rgb(65, 91, 118),
+            Color32::from_rgb(18, 20, 22),
+            Color32::from_rgb(25, 28, 30),
+            Color32::from_rgb(38, 42, 45),
+            Color32::from_rgb(238, 241, 241),
+            Color32::from_rgb(159, 171, 174),
+            Color32::from_rgb(57, 64, 66),
         )
     } else {
         (
-            Color32::from_rgb(239, 245, 251),
+            Color32::from_rgb(243, 245, 245),
             Color32::WHITE,
-            Color32::from_rgb(221, 234, 246),
-            Color32::from_rgb(17, 36, 57),
-            Color32::from_rgb(63, 86, 108),
-            Color32::from_rgb(150, 174, 197),
+            Color32::from_rgb(228, 233, 232),
+            Color32::from_rgb(22, 33, 34),
+            Color32::from_rgb(65, 82, 82),
+            Color32::from_rgb(179, 192, 191),
         )
     };
     visuals.panel_fill = background;
@@ -57,9 +57,9 @@ pub(super) fn apply(ctx: &egui::Context, dark: bool, scale: u16) {
         Color32::from_rgb(0, 103, 88)
     };
     visuals.selection.bg_fill = if dark {
-        Color32::from_rgb(24, 100, 145)
+        Color32::from_rgb(30, 76, 70)
     } else {
-        Color32::from_rgb(190, 225, 239)
+        Color32::from_rgb(190, 229, 219)
     };
     visuals.selection.stroke = Stroke::new(1.0_f32, text);
     visuals.widgets.noninteractive.bg_fill = surface;
@@ -75,26 +75,27 @@ pub(super) fn apply(ctx: &egui::Context, dark: bool, scale: u16) {
         widget.weak_bg_fill = raised;
         widget.fg_stroke = Stroke::new(1.0_f32, text);
         widget.bg_stroke = Stroke::new(1.0_f32, border);
-        widget.corner_radius = 8.into();
+        widget.corner_radius = 6.into();
     }
+    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, visuals.hyperlink_color);
     visuals.widgets.active.bg_fill = if dark {
-        Color32::from_rgb(24, 100, 145)
+        Color32::from_rgb(30, 76, 70)
     } else {
-        Color32::from_rgb(190, 225, 239)
+        Color32::from_rgb(190, 229, 219)
     };
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, text);
     style.visuals = visuals;
     style.wrap_mode = Some(egui::TextWrapMode::Wrap);
-    style.spacing.item_spacing = egui::vec2(12.0, 12.0);
-    style.spacing.button_padding = egui::vec2(14.0, 9.0);
-    style.spacing.interact_size = egui::vec2(40.0, 38.0);
+    style.spacing.item_spacing = egui::vec2(10.0, 7.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    style.spacing.interact_size = egui::vec2(40.0, 32.0);
     style.spacing.window_margin = egui::Margin::same(20);
     for (kind, size) in [
-        (TextStyle::Heading, 28.0),
-        (TextStyle::Body, 17.0),
-        (TextStyle::Button, 17.0),
-        (TextStyle::Small, 14.0),
+        (TextStyle::Heading, 30.0),
+        (TextStyle::Body, 15.0),
+        (TextStyle::Button, 15.0),
+        (TextStyle::Small, 12.5),
         (TextStyle::Monospace, 15.0),
     ] {
         style.text_styles.insert(
@@ -120,23 +121,37 @@ pub(super) fn primary(label: &str) -> egui::Button<'_> {
             .color(Color32::from_rgb(5, 35, 35)),
     )
     .fill(ACCENT)
-    .min_size(egui::vec2(110.0, 44.0))
+    .min_size(egui::vec2(96.0, 34.0))
 }
 
-pub(super) fn badge(ui: &mut egui::Ui, text: &str, ready: bool) {
-    let dark = ui.visuals().dark_mode;
+pub(super) fn muted(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(159, 171, 174)
+    } else {
+        Color32::from_rgb(65, 82, 82)
+    }
+}
+
+pub(super) fn status(ui: &mut egui::Ui, text: &str, ready: bool, available: bool) {
     let color = if ready {
-        if dark {
+        if ui.visuals().dark_mode {
             ACCENT
         } else {
             Color32::from_rgb(0, 100, 79)
         }
-    } else if dark {
-        Color32::from_rgb(255, 210, 134)
+    } else if available {
+        muted(ui)
+    } else if ui.visuals().dark_mode {
+        Color32::from_rgb(232, 184, 112)
     } else {
         Color32::from_rgb(125, 74, 0)
     };
-    ui.label(egui::RichText::new(text).strong().color(color));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (r, _) = ui.allocate_exact_size(egui::vec2(7.0, 7.0), egui::Sense::hover());
+        ui.painter().circle_filled(r.center(), 3.5, color);
+        ui.label(egui::RichText::new(text).color(color).size(13.0));
+    });
 }
 
 pub(super) fn cover(ui: &mut egui::Ui, id: &str, size: f32) -> egui::Response {
@@ -153,10 +168,10 @@ pub(super) fn cover(ui: &mut egui::Ui, id: &str, size: f32) -> egui::Response {
         % palette.len();
     let accent = palette[index];
     let painter = ui.painter();
-    painter.rect_filled(rect, 12, Color32::from_rgb(27, 49, 72));
+    painter.rect_filled(rect, 12, Color32::from_rgb(39, 47, 47));
     let body = egui::Rect::from_center_size(rect.center(), egui::vec2(size * 0.70, size * 0.40));
     painter.rect_filled(body, 8, accent);
-    let dark = Color32::from_rgb(15, 34, 53);
+    let dark = Color32::from_rgb(18, 30, 30);
     let left = body.center() - egui::vec2(size * 0.18, 0.0);
     painter.line_segment(
         [

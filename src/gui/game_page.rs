@@ -118,7 +118,7 @@ impl App {
             self.rom_identity = None;
         }
     }
-    fn launch_selected(&mut self, id: String, native: bool, split: Option<u8>) {
+    pub(super) fn launch_selected(&mut self, id: String, native: bool, split: Option<u8>) {
         if !native {
             self.status =
                 "Tick/Wasm play was retired in 0.4.0; migrate to native game_main services".into();
@@ -238,12 +238,14 @@ impl App {
         egui::CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).inner_margin(20)).show(ctx,|ui|{
             egui::ScrollArea::vertical().id_salt("game-page").show(ui,|ui|{
             if ui.button("Back to library").clicked(){self.close_game_page();return;}
-            ui.add_space(16.0);
+            ui.add_space(8.0);
+            egui::Frame::NONE.fill(ui.visuals().window_fill).inner_margin(18).corner_radius(8).show(ui, |ui| {
             ui.horizontal(|ui|{
-                if let Some(icon)=self.icons.get(&id){ui.add(egui::Image::new(icon).fit_to_exact_size(egui::vec2(72.0,72.0)));}else{super::theme::cover(ui,&id,72.0);}
-                ui.vertical(|ui|{ui.heading(self.manifest.as_ref().map(|m|m.display_title()).or_else(||self.catalog.iter().find(|e|e.id==id).map(|e|e.title.as_str())).unwrap_or(&id));if let Some(m)=self.manifest.as_ref(){ui.label(format!("Version {}",m.version));}
+                if let Some(icon)=self.icons.get(&id){ui.add(egui::Image::new(icon).fit_to_exact_size(egui::vec2(90.0,90.0)));}else{super::theme::cover(ui,&id,90.0);}
+                ui.vertical(|ui|{ui.heading(crate::port_labels::title(&id, self.manifest.as_ref().map(|m|m.display_title()).or_else(||self.catalog.iter().find(|e|e.id==id).map(|e|e.title.as_str())).unwrap_or(&id)));if let Some(m)=self.manifest.as_ref(){ui.label(format!("Version {}",m.version));}
                     if let Some(record)=self.history.get(&id){ui.label(format!("Played: {}",crate::progress::duration(record.played_ms)));}
                 });
+            });
             });
             ui.add_space(16.0);
             if let Some(m)=self.manifest.as_ref() {
@@ -251,7 +253,10 @@ impl App {
                 if let Some(author)=&m.author {ui.label(format!("By {author}"));}
                 if !m.genres.is_empty() {ui.label(m.genres.join("  •  "));}
                 if let Some(url)=&m.homepage {ui.hyperlink_to("Project website",url);}
-                if m.title.is_some() {ui.small(&id);}
+                ui.collapsing("Package identity", |ui| {
+                    ui.small(&id);
+                    if let Some(title) = &m.title { if crate::port_labels::title(&id, title) != title { ui.small(format!("Signed title: {title}")); } }
+                });
                 ui.add_space(12.0);
             } else if let Some(description)=self.catalog.iter().find(|e|e.id==id).and_then(|e|e.description.as_ref()) {
                 ui.label(description);
@@ -378,7 +383,7 @@ impl App {
                 self.game_launch_editor(ui, &m);
             }else if self.pending.is_none(){
                 if let Some(entry)=self.catalog.iter().find(|e|e.id==id).cloned(){
-                    ui.label(&entry.title);ui.label("Not downloaded. Catalog information is unverified until the signed package is checked.");
+                    ui.label(crate::port_labels::title(&entry.id, &entry.title));ui.label("Not downloaded. Catalog information is unverified until the signed package is checked.");
                     if entry.requires_rom==Some(true){ui.label("Requires your own ROM or game data files.");}
                     if ui.add_enabled(self.result.is_none(),egui::Button::new("Download / inspect").min_size(egui::vec2(160.0,36.0))).clicked(){let id=id.clone();self.begin_work(move||{let (m,file)=crate::catalog::fetch(&crate::registry::default_root()?,&id)?;Ok(Work::Update(m,file))});}
                 }else{ui.label("This game is no longer in this library.");}
