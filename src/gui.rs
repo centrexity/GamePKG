@@ -916,9 +916,11 @@ impl eframe::App for App {
             self.library_filters(ui);
             let inspect = self.library_games(ui);
             let mut integrity = None;
+            let mut migration_update = None;
             for (name, error) in &self.rejected {
                 ui.colored_label(egui::Color32::from_rgb(240, 130, 100), format!("Unavailable package: {name}"));
                 ui.label(error);
+                if ui.add_enabled(self.result.is_none(), egui::Button::new("Check for compatible update")).clicked() { if let Some(id)=name.strip_suffix(".gamepkg") { migration_update=Some(id.to_owned()); } }
                 if ui.add_enabled(self.result.is_none(), egui::Button::new("Restore verified copy / rebuild")).clicked() { if let Some(id)=name.strip_suffix(".gamepkg") { integrity=Some((id.to_owned(),true,None)); } }
                 if ui.add_enabled(self.result.is_none() && self.source.trim().ends_with(".gamepkgstore") && std::path::Path::new(self.source.trim()).is_file(),egui::Button::new("Repair assets")).on_hover_text("Use the retained verified package and the original local store bundle entered on the Add page.").clicked() {if let Some(id)=name.strip_suffix(".gamepkg") {integrity=Some((id.to_owned(),true,Some(PathBuf::from(self.source.trim()))));}}
             }
@@ -926,6 +928,12 @@ impl eframe::App for App {
             if !self.status.is_empty() { ui.label(&self.status); }
             if let Some((id,fix,store)) = integrity {
                 self.begin_work(move || { let root=crate::registry::default_root()?; Ok(Work::Message(if fix {crate::integrity::fix_with_store(&root,&id,store.as_deref())?} else {crate::integrity::check(&root,&id)?})) });
+            }
+            if let Some(id) = migration_update {
+                self.begin_work(move || match crate::registry::check_update(&crate::registry::default_root()?, &id)? {
+                    Some((m,file)) => Ok(Work::Update(m,file)),
+                    None => Ok(Work::Message("No newer compatible package is available.".into())),
+                });
             }
             if let Some(action)=inspect {
                 match action {

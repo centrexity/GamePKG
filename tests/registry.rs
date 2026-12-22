@@ -313,6 +313,16 @@ print('200', end='')
 // Model an authentic package from an older host that allowed Rust macros.
 // Signing happens outside pack(), because the current packer must reject it.
 fn legacy_archive(path: &Path, source: &[u8], seed: &[u8; 32], resign: bool) {
+    legacy_archive_with_manifest(path, source, seed, resign, |manifest| manifest);
+}
+
+fn legacy_archive_with_manifest(
+    path: &Path,
+    source: &[u8],
+    seed: &[u8; 32],
+    resign: bool,
+    edit: impl FnOnce(String) -> String,
+) {
     use ed25519_dalek::Signer;
     let mut original = Package::open(path).unwrap();
     let mut entries = std::collections::BTreeMap::new();
@@ -320,6 +330,8 @@ fn legacy_archive(path: &Path, source: &[u8], seed: &[u8; 32], resign: bool) {
         entries.insert(name.clone(), original.read(&name).unwrap());
     }
     entries.insert("source/src/lib.rs".into(), source.to_vec());
+    let manifest = String::from_utf8(entries.remove("manifest.toml").unwrap()).unwrap();
+    entries.insert("manifest.toml".into(), edit(manifest).into_bytes());
     fn write(path: &Path, entries: &std::collections::BTreeMap<String, Vec<u8>>) {
         use std::io::Write;
         let mut archive = zip::ZipWriter::new(fs::File::create(path).unwrap());
@@ -350,6 +362,63 @@ fn legacy_archive(path: &Path, source: &[u8], seed: &[u8; 32], resign: bool) {
         );
         write(path, &entries);
     }
+}
+
+#[test]
+fn retired_manifest_can_be_replaced_but_not_admitted() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    fs::create_dir_all(root.join("saves")).unwrap();
+    fs::write(root.join("saves/progress"), b"preserve me").unwrap();
+    let installed = root.join("com.gamepkg.minimal.gamepkg");
+    let source = b"pub fn game_tick(input: u32, state: u64) -> u64 { state + input as u64 }";
+    let old = package(temp.path(), "old-tick", "0.1.0", &[5; 32]);
+    legacy_archive_with_manifest(&old, source, &[5; 32], true, |m| {
+        format!("native_tick = true\n{m}").replace("native_services = true\n", "")
+    });
+    assert!(verify_embedded(&mut Package::open(&old).unwrap()).is_err());
+    fs::copy(&old, &installed).unwrap();
+    assert!(registry::installed_manifest(&root, "com.gamepkg.minimal").is_err());
+    assert!(registry::check_update(&root, "com.gamepkg.minimal")
+        .unwrap_err()
+        .to_string()
+        .contains("no update URL"));
+    let next = package(temp.path(), "main-next", "0.2.0", &[5; 32]);
+    let imposter = package(temp.path(), "imposter-tick", "0.3.0", &[6; 32]);
+    assert!(registry::install(&root, &imposter, true).is_err());
+    let downgrade = package(temp.path(), "older-main", "0.0.1", &[5; 32]);
+    assert!(registry::install(&root, &downgrade, false).is_err());
+    assert_eq!(fs::read(&installed).unwrap(), fs::read(&old).unwrap());
+    registry::install(&root, &next, false).unwrap();
+    assert_eq!(
+        registry::installed_manifest(&root, "com.gamepkg.minimal")
+            .unwrap()
+            .version,
+        "0.2.0"
+    );
+    assert_eq!(
+        fs::read(root.join("saves/progress")).unwrap(),
+        b"preserve me"
+    );
+    fs::copy(&old, &installed).unwrap();
+    legacy_archive(
+        &installed,
+        b"pub fn game_tick(_: u32, _: u64) -> u64 { 0 }",
+        &[5; 32],
+        false,
+    );
+    assert!(registry::install(&root, &next, false).is_err());
+
+    let oversized = package(temp.path(), "legacy-limits", "0.1.0", &[5; 32]);
+    legacy_archive_with_manifest(&oversized, source, &[5; 32], true, |m| {
+        m.replace(
+            "hard_memory_bytes = 16777216",
+            "hard_memory_bytes = 8589934592",
+        )
+    });
+    assert!(verify_embedded(&mut Package::open(&oversized).unwrap()).is_err());
+    fs::copy(oversized, &installed).unwrap();
+    registry::install(&root, &next, false).unwrap();
 }
 
 #[test]

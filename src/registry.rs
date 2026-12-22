@@ -1,7 +1,10 @@
 use crate::{
     archive::Package,
     manifest::Manifest,
-    verify::{verify_embedded, verify_embedded_checked, verify_signed_identity},
+    verify::{
+        verify_embedded, verify_embedded_checked, verify_replacement_identity,
+        verify_signed_identity,
+    },
 };
 use anyhow::{bail, Context, Result};
 use std::{
@@ -629,7 +632,7 @@ pub fn install(root: &Path, path: &Path, approve_creator: bool) -> Result<Manife
         if fs::symlink_metadata(&target)?.file_type().is_symlink() {
             bail!("installed package is a symlink");
         }
-        let old = crate::verify::verify_signed_identity(&mut Package::open(&target)?)?;
+        let old = verify_replacement_identity(&mut Package::open(&target)?)?;
         if old.creator_key != m.creator_key {
             bail!("update creator key differs from installed creator");
         }
@@ -650,8 +653,32 @@ pub fn install(root: &Path, path: &Path, approve_creator: bool) -> Result<Manife
     snapshot.persist(&target).map_err(|e| e.error)?;
     Ok(m)
 }
+
+fn installed_replacement_identity(
+    root: &Path,
+    id: &str,
+) -> Result<crate::verify::ReplacementIdentity> {
+    if !crate::archive::valid_path(id)
+        || id.len() > 200
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    {
+        bail!("invalid package ID");
+    }
+    let path = root.join(format!("{id}.gamepkg"));
+    if !fs::symlink_metadata(&path)
+        .context("package is not installed")?
+        .is_file()
+    {
+        bail!("installed package must be a regular file");
+    }
+    let identity = verify_replacement_identity(&mut Package::open(&path)?)?;
+    anyhow::ensure!(identity.id == id, "installed package ID mismatch");
+    Ok(identity)
+}
 pub fn update(root: &Path, id: &str) -> Result<Manifest> {
-    let old = installed_manifest_with_policy(root, id, false)?;
+    let old = installed_replacement_identity(root, id)?;
     let url = old.update_url.context("package has no update URL")?;
     let downloaded = download(&url)?;
     let candidate = verify_embedded(&mut Package::open(downloaded.path())?)?;
@@ -663,7 +690,7 @@ pub fn update(root: &Path, id: &str) -> Result<Manifest> {
 
 /// Stage an available update without installing or modifying the current game.
 pub fn check_update(root: &Path, id: &str) -> Result<Option<(Manifest, tempfile::NamedTempFile)>> {
-    let old = installed_manifest_with_policy(root, id, false)?;
+    let old = installed_replacement_identity(root, id)?;
     let url = old.update_url.context("package has no update URL")?;
     let file = download(&url)?;
     let candidate = verify_embedded(&mut Package::open(file.path())?)?;

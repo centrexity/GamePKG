@@ -1,6 +1,6 @@
-# Install GamePKG 0.5.0 on Windows
+# Install GamePKG 0.5.1 on Windows
 
-Verify `gamepkg-0.5.0-windows-x86_64.zip` against its `.sha256` file, then extract
+Verify `gamepkg-0.5.1-windows-x86_64.zip` against its `.sha256` file, then extract
 it into a folder you control. Launch `bin\gamepkg-gui.exe`, or run
 `bin\gamepkg.exe --help` in PowerShell. Keep the complete extracted folder,
 including `share/gamepkg/native-service-sdk.tar.gz`. BUILD.json records the
@@ -29,7 +29,7 @@ own migration and qualification requirements.
 
 Version 0.4.0 retired Tick/Wasm Build, Play and web export. The old optional
 WSL Wasm compiler connection and older demo recipes are not supported player
-workflows in 0.5.0. Legacy signed packages remain inspectable for migration to
+workflows in 0.5.1. Legacy signed packages remain inspectable for migration to
 native `game_main` services.
 
 Supply original ROMs or game data only when the signed package requests them.

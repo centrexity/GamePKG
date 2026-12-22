@@ -1,11 +1,11 @@
-# Install GamePKG 0.5.0 on Linux
+# Install GamePKG 0.5.1 on Linux
 
 Verify and extract the portable archive into a folder you control:
 
 ```sh
-sha256sum -c gamepkg-0.5.0-linux-x86_64.tar.gz.sha256
-tar -xzf gamepkg-0.5.0-linux-x86_64.tar.gz
-cd gamepkg-0.5.0-linux-x86_64
+sha256sum -c gamepkg-0.5.1-linux-x86_64.tar.gz.sha256
+tar -xzf gamepkg-0.5.1-linux-x86_64.tar.gz
+cd gamepkg-0.5.1-linux-x86_64
 ./bin/gamepkg-gui
 ```
 

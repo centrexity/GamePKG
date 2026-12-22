@@ -82,6 +82,53 @@ pub(crate) fn verify_signed_identity(pkg: &mut Package) -> Result<Manifest> {
     Ok(authenticate_contents(pkg, &decode_key(&m.creator_key)?)?.manifest)
 }
 
+/// Only the identity of an already-installed archive is needed to authorize a
+/// replacement. Retired manifest fields/limits must not prevent that archive
+/// from being replaced, but its exact signed bytes must still authenticate.
+/// This type cannot be used for building, playing or granting asset access.
+#[derive(serde::Deserialize)]
+pub(crate) struct ReplacementIdentity {
+    format_version: u32,
+    pub(crate) id: String,
+    pub(crate) version: String,
+    pub(crate) creator_key: String,
+    pub(crate) update_url: Option<String>,
+}
+
+pub(crate) fn verify_replacement_identity(pkg: &mut Package) -> Result<ReplacementIdentity> {
+    let mut identity: ReplacementIdentity =
+        toml::from_str(std::str::from_utf8(&pkg.read("manifest.toml")?)?)?;
+    anyhow::ensure!(identity.format_version == 1, "unsupported format version");
+    anyhow::ensure!(
+        crate::archive::valid_path(&identity.id)
+            && identity.id.len() <= 200
+            && identity
+                .id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c)),
+        "invalid package ID"
+    );
+    anyhow::ensure!(identity.version.len() <= 256, "version is too long");
+    semver::Version::parse(&identity.version)?;
+    let trusted = decode_key(&identity.creator_key)?;
+    authenticate_signature(pkg, &trusted)?;
+    identity.creator_key = hex::encode(trusted);
+    Ok(identity)
+}
+
+fn authenticate_signature(pkg: &mut Package, trusted: &[u8; 32]) -> Result<Vec<u8>> {
+    let env: Envelope = toml::from_str(std::str::from_utf8(&pkg.read("signature.toml")?)?)?;
+    if hex::decode(env.public_key)? != trusted {
+        bail!("signer is not trusted");
+    }
+    let sig = Signature::from_slice(&hex::decode(env.signature)?)?;
+    let tree_identity = tree_hash(pkg)?;
+    VerifyingKey::from_bytes(trusted)?
+        .verify_strict(&tree_identity, &sig)
+        .context("invalid package signature")?;
+    Ok(tree_identity)
+}
+
 fn authenticate_contents(pkg: &mut Package, trusted: &[u8; 32]) -> Result<CheckedPackage> {
     let m = Manifest::parse(&pkg.read("manifest.toml")?)?;
     for name in [
@@ -134,18 +181,10 @@ fn authenticate_contents(pkg: &mut Package, trusted: &[u8; 32]) -> Result<Checke
         crate::shaders::validate_source(&pkg.read(&name)?)
             .with_context(|| format!("invalid shader source: {name}"))?;
     }
-    let env: Envelope = toml::from_str(std::str::from_utf8(&pkg.read("signature.toml")?)?)?;
     if m.creator_key.is_empty() || decode_key(&m.creator_key)? != *trusted {
         bail!("manifest creator key does not match trusted signer");
     }
-    if hex::decode(env.public_key)? != trusted {
-        bail!("signer is not trusted");
-    }
-    let sig = Signature::from_slice(&hex::decode(env.signature)?)?;
-    let tree_identity = tree_hash(pkg)?;
-    VerifyingKey::from_bytes(trusted)?
-        .verify_strict(&tree_identity, &sig)
-        .context("invalid package signature")?;
+    let tree_identity = authenticate_signature(pkg, trusted)?;
     for name in ["preview.av1.webm", "preview.ogv"] {
         if pkg.entries.contains_key(name) {
             crate::previews::validate(name, &pkg.read(name)?)?;

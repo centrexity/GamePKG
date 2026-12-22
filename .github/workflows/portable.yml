@@ -37,6 +37,8 @@ jobs:
           python tests/app_identity.py
           python tools/check_bundled_audio.py target/release
           python tests/windows_crt.py
+      - name: Fetch locked cross-target dependencies for offline native link tests
+        run: cargo fetch --locked
       - name: Exercise verification, runtime, and portable host behavior
         run: cargo test --locked --all-features
       - name: Check portable implementation warnings
